@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Windows.Graphics;
 using WinFloat.Core.Models;
+using WinFloat.Core.Services;
 using WinFloat.Interop;
 
 namespace WinFloat.App.Views;
@@ -12,15 +13,30 @@ public sealed partial class SettingsWindow : Window
 {
     private readonly AppSettings _current;
     private readonly Action<AppSettings> _onSaved;
+    private readonly Action _onRequestExitForUpdate;
+    private readonly GitHubUpdateService _updateService = new();
+    private readonly CancellationTokenSource _cts = new();
 
-    public SettingsWindow(AppSettings current, Action<AppSettings> onSaved)
+    private UpdateCheckResult? _availableUpdate;
+    private bool _isUpdating;
+
+    public SettingsWindow(AppSettings current, Action<AppSettings> onSaved, Action onRequestExitForUpdate)
     {
         _current = current;
         _onSaved = onSaved;
+        _onRequestExitForUpdate = onRequestExitForUpdate;
 
         InitializeComponent();
-        AppWindow.Resize(new SizeInt32(460, 620));
+        AppWindow.Resize(new SizeInt32(460, 680));
+        CurrentVersionText.Text = $"当前版本: v{GitHubUpdateService.GetCurrentVersion()}";
+        Closed += (_, _) => _cts.Cancel();
         LoadValues();
+    }
+
+    /// <summary>Triggers an immediate GitHub Release update check (used by the tray menu).</summary>
+    public void TriggerUpdateCheck()
+    {
+        _ = RunCheckForUpdateAsync();
     }
 
     private void LoadValues()
@@ -115,5 +131,109 @@ public sealed partial class SettingsWindow : Window
     private void OnCancelClick(object sender, RoutedEventArgs e)
     {
         Close();
+    }
+
+    private void OnCheckUpdateClick(object sender, RoutedEventArgs e)
+    {
+        _ = RunCheckForUpdateAsync();
+    }
+
+    private async Task RunCheckForUpdateAsync()
+    {
+        if (_isUpdating)
+        {
+            return;
+        }
+
+        _isUpdating = true;
+        _availableUpdate = null;
+        CheckUpdateButton.IsEnabled = false;
+        InstallUpdateButton.Visibility = Visibility.Collapsed;
+        UpdateProgressBar.Visibility = Visibility.Visible;
+        UpdateProgressBar.IsIndeterminate = true;
+        UpdateStatusText.Text = "正在从 GitHub Releases 检查最新版本...";
+        UpdateStatusText.Visibility = Visibility.Visible;
+
+        try
+        {
+            var result = await _updateService.CheckForUpdateAsync(_cts.Token);
+            UpdateProgressBar.IsIndeterminate = false;
+            UpdateProgressBar.Visibility = Visibility.Collapsed;
+
+            if (!result.Succeeded)
+            {
+                UpdateStatusText.Text = result.ErrorMessage ?? "检查更新失败，请稍后重试。";
+                return;
+            }
+
+            if (result.HasUpdate)
+            {
+                _availableUpdate = result;
+                double sizeMb = result.AssetSizeBytes > 0 ? result.AssetSizeBytes / (1024.0 * 1024.0) : 0;
+                string sizeHint = sizeMb > 0 ? $"（{sizeMb:F1} MB）" : string.Empty;
+                UpdateStatusText.Text = $"发现新版本 v{result.LatestVersion}{sizeHint}，点击右侧按钮下载并替换安装。";
+                InstallUpdateButton.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                UpdateStatusText.Text = $"当前已是最新版本 (v{result.CurrentVersion})。";
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Window closed.
+        }
+        finally
+        {
+            _isUpdating = false;
+            CheckUpdateButton.IsEnabled = true;
+        }
+    }
+
+    private async void OnInstallUpdateClick(object sender, RoutedEventArgs e)
+    {
+        if (_isUpdating || _availableUpdate is null)
+        {
+            return;
+        }
+
+        _isUpdating = true;
+        CheckUpdateButton.IsEnabled = false;
+        InstallUpdateButton.IsEnabled = false;
+        UpdateProgressBar.IsIndeterminate = false;
+        UpdateProgressBar.Value = 0;
+        UpdateProgressBar.Visibility = Visibility.Visible;
+        UpdateStatusText.Text = $"正在下载 {_availableUpdate.AssetName}...";
+
+        try
+        {
+            var progress = new Progress<double>(p =>
+            {
+                int pct = (int)Math.Round(p * 100.0);
+                UpdateProgressBar.Value = pct;
+                UpdateStatusText.Text = pct < 96
+                    ? $"正在下载更新包... {pct}%"
+                    : "正在解压并准备替换重启...";
+            });
+
+            await _updateService.DownloadAndInstallAsync(
+                _availableUpdate,
+                progress,
+                () => DispatcherQueue.TryEnqueue(() => _onRequestExitForUpdate()),
+                _cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancelled.
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Install update failed", ex);
+            UpdateProgressBar.Visibility = Visibility.Collapsed;
+            UpdateStatusText.Text = $"下载或安装失败：{ex.Message}";
+            _isUpdating = false;
+            CheckUpdateButton.IsEnabled = true;
+            InstallUpdateButton.IsEnabled = true;
+        }
     }
 }

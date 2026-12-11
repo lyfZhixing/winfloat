@@ -21,13 +21,16 @@ jobs:
           dotnet-version: '10.0.x'
 
       - name: Publish WinFloat (Self-Contained Release x64)
-        run: >
-          dotnet publish src/WinFloat.App/WinFloat.App.csproj
-          -c Release
-          -r win-x64
-          --self-contained true
-          -p:Platform=x64
-          -o publish/win-x64
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart('v', 'V')
+          dotnet publish src/WinFloat.App/WinFloat.App.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:Platform=x64 `
+            -p:Version=$ver `
+            -o publish/win-x64
 
       - name: Package self-contained zip
         shell: pwsh

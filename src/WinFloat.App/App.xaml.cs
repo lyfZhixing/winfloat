@@ -7,6 +7,7 @@ namespace WinFloat.App;
 /// <summary>Application entry point that runs silently in the system tray without a main window.</summary>
 public partial class App : Application
 {
+    private Window? _keepAliveAnchorWindow;
     private TrayHost? _trayHost;
 
     public App()
@@ -22,6 +23,10 @@ public partial class App : Application
         AppLog.Info("OnLaunched entered");
         try
         {
+            // Keep a hidden XAML Window alive so WinUI 3 does not auto-exit when the last FloatingViewWindow closes.
+            _keepAliveAnchorWindow = new Window();
+            _keepAliveAnchorWindow.AppWindow.Hide();
+
             var settingsStore = new JsonSettingsStore();
             var sessionManager = new FloatingSessionManager(settingsStore);
 
@@ -40,6 +45,8 @@ public partial class App : Application
     {
         _trayHost?.Dispose();
         _trayHost = null;
+        _keepAliveAnchorWindow?.Close();
+        _keepAliveAnchorWindow = null;
         Exit();
     }
 }

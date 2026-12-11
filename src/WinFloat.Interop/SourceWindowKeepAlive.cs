@@ -119,8 +119,15 @@ public sealed class SourceWindowKeepAlive : IDisposable
                 length = Marshal.SizeOf<NativeMethods.WINDOWPLACEMENT>()
             };
             bool hasPlacement = NativeMethods.GetWindowPlacement(_targetHwnd, ref placement);
-            bool wasMaximized = hasPlacement && placement.showCmd == NativeMethods.SW_SHOWMAXIMIZED;
+            bool wasMaximized = (origStyle & NativeMethods.WS_MAXIMIZE) != 0
+                             || (hasPlacement && placement.showCmd == NativeMethods.SW_SHOWMAXIMIZED);
             bool wasTopMost = (origExStyle & NativeMethods.WS_EX_TOPMOST) != 0;
+
+            // Guard against minimized coordinates (-32000, -32000) if window hadn't finished restoring yet.
+            if (origRect.Left <= -30000 && hasPlacement)
+            {
+                origRect = placement.rcNormalPosition;
+            }
 
             int virtualRight = NativeMethods.GetSystemMetrics(NativeMethods.SM_XVIRTUALSCREEN)
                              + NativeMethods.GetSystemMetrics(NativeMethods.SM_CXVIRTUALSCREEN);
@@ -129,6 +136,14 @@ public sealed class SourceWindowKeepAlive : IDisposable
 
             int origWidth = Math.Max(1, origRect.Width);
             int origHeight = Math.Max(1, origRect.Height);
+
+            // Apply WS_EX_TOOLWINDOW (and strip WS_EX_APPWINDOW) while stashed so Windows 11
+            // keeps the anchored source window un-cloaked across ALL virtual desktops without SW_HIDE.
+            nint stashedExStyle = (origExStyle | NativeMethods.WS_EX_TOOLWINDOW) & ~NativeMethods.WS_EX_APPWINDOW;
+            if (stashedExStyle != origExStyle)
+            {
+                NativeMethods.SetWindowLongPtr(_targetHwnd, NativeMethods.GWL_EXSTYLE, stashedExStyle);
+            }
 
             bool moved;
             if (wasMaximized)
@@ -152,14 +167,19 @@ public sealed class SourceWindowKeepAlive : IDisposable
                     NativeMethods.HWND_TOPMOST,
                     targetX,
                     targetY,
-                    0,
-                    0,
-                    NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
+                    origWidth,
+                    origHeight,
+                    NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
             }
 
             // Verify actual movement (UIPI blocks SetWindowPos on elevated windows).
             if (!moved || !NativeMethods.GetWindowRect(_targetHwnd, out var afterRect) || Math.Abs(afterRect.Left - targetX) > 16)
             {
+                if (stashedExStyle != origExStyle)
+                {
+                    NativeMethods.SetWindowLongPtr(_targetHwnd, NativeMethods.GWL_EXSTYLE, origExStyle);
+                }
+
                 if (wasMaximized)
                 {
                     NativeMethods.SetWindowLongPtr(_targetHwnd, NativeMethods.GWL_STYLE, origStyle);
@@ -169,13 +189,14 @@ public sealed class SourceWindowKeepAlive : IDisposable
                 return false;
             }
 
-            // Hide taskbar button without touching WS_EX_TOOLWINDOW (preserving native frame/client metrics).
+            // Hide taskbar button via ITaskbarList as well.
             TrySetTaskbarTab(_targetHwnd, visible: false);
 
             var state = new StashedWindowState
             {
                 Hwnd = _targetHwnd,
                 OrigStyle = origStyle,
+                OrigExStyle = origExStyle,
                 OrigRect = origRect,
                 NormalRect = hasPlacement ? placement.rcNormalPosition : origRect,
                 WasMaximized = wasMaximized,
@@ -233,16 +254,18 @@ public sealed class SourceWindowKeepAlive : IDisposable
             return;
         }
 
-        // If user switched virtual desktop and source window became cloaked, try bringing it to current desktop.
+        // If user switched virtual desktop and source window became cloaked, try bringing it to current desktop
+        // without calling SW_HIDE (SW_HIDE disrupts active WGC capture sessions).
         if (Win32WindowHelper.IsCloaked(_targetHwnd))
         {
-            bool movedDesktop = TryMoveToCurrentVirtualDesktop(_targetHwnd, hostWindowHwnd);
-            if (!movedDesktop)
+            TryMoveToCurrentVirtualDesktop(_targetHwnd, hostWindowHwnd);
+
+            // Re-assert WS_EX_TOOLWINDOW + HWND_TOPMOST so Windows 11 keeps it un-cloaked on all desktops.
+            nint curEx = NativeMethods.GetWindowLongPtr(_targetHwnd, NativeMethods.GWL_EXSTYLE);
+            nint desiredEx = (curEx | NativeMethods.WS_EX_TOOLWINDOW) & ~NativeMethods.WS_EX_APPWINDOW;
+            if (desiredEx != curEx)
             {
-                // Fallback: re-showing a non-elevated window via SW_HIDE -> SW_SHOWNOACTIVATE places it on the active desktop.
-                NativeMethods.ShowWindow(_targetHwnd, NativeMethods.SW_HIDE);
-                NativeMethods.ShowWindow(_targetHwnd, NativeMethods.SW_SHOWNOACTIVATE);
-                TrySetTaskbarTab(_targetHwnd, visible: false);
+                NativeMethods.SetWindowLongPtr(_targetHwnd, NativeMethods.GWL_EXSTYLE, desiredEx);
             }
 
             NativeMethods.SetWindowPos(
@@ -252,7 +275,7 @@ public sealed class SourceWindowKeepAlive : IDisposable
                 state.AnchorY,
                 state.OrigWidth,
                 state.OrigHeight,
-                NativeMethods.SWP_NOACTIVATE);
+                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
         }
     }
 
@@ -304,11 +327,17 @@ public sealed class SourceWindowKeepAlive : IDisposable
     private static void RestoreWindowInternal(StashedWindowState state)
     {
         nint hwnd = state.Hwnd;
+
+        // 1. Restore original extended style (removes WS_EX_TOOLWINDOW & restores WS_EX_APPWINDOW / TopMost flags).
+        NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, state.OrigExStyle);
+
+        // 2. Restore taskbar tab.
         TrySetTaskbarTab(hwnd, visible: true);
 
         nint zAfter = state.WasTopMost ? NativeMethods.HWND_TOPMOST : NativeMethods.HWND_NOTOPMOST;
         if (state.WasMaximized)
         {
+            // Restore normal bounds first (without WS_MAXIMIZE set yet), then properly maximize via ShowWindow/SetWindowPlacement.
             var normal = state.NormalRect;
             NativeMethods.SetWindowPos(
                 hwnd,
@@ -319,8 +348,6 @@ public sealed class SourceWindowKeepAlive : IDisposable
                 Math.Max(90, normal.Height),
                 NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
 
-            NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_STYLE, state.OrigStyle);
-
             var placement = new NativeMethods.WINDOWPLACEMENT
             {
                 length = Marshal.SizeOf<NativeMethods.WINDOWPLACEMENT>(),
@@ -328,6 +355,7 @@ public sealed class SourceWindowKeepAlive : IDisposable
                 rcNormalPosition = normal
             };
             NativeMethods.SetWindowPlacement(hwnd, ref placement);
+            NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWMAXIMIZED);
         }
         else
         {
@@ -340,9 +368,10 @@ public sealed class SourceWindowKeepAlive : IDisposable
                 Math.Max(160, orig.Width),
                 Math.Max(90, orig.Height),
                 NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
+            NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWNOACTIVATE);
         }
 
-        AppLog.Info($"SourceWindowKeepAlive restored hwnd=0x{hwnd:X}, wasMax={state.WasMaximized}");
+        AppLog.Info($"SourceWindowKeepAlive restored hwnd=0x{hwnd:X}, wasMax={state.WasMaximized}, rect=({state.OrigRect.Left},{state.OrigRect.Top},{state.OrigRect.Right},{state.OrigRect.Bottom})");
     }
 
     private static void TrySetTaskbarTab(nint hwnd, bool visible)
@@ -510,6 +539,7 @@ public sealed class SourceWindowKeepAlive : IDisposable
     {
         public nint Hwnd { get; init; }
         public nint OrigStyle { get; init; }
+        public nint OrigExStyle { get; init; }
         public NativeMethods.RECT OrigRect { get; init; }
         public NativeMethods.RECT NormalRect { get; init; }
         public bool WasMaximized { get; init; }
@@ -525,6 +555,7 @@ public sealed class SourceWindowKeepAlive : IDisposable
     {
         public long Hwnd { get; set; }
         public long OrigStyle { get; set; }
+        public long OrigExStyle { get; set; }
         public int OrigLeft { get; set; }
         public int OrigTop { get; set; }
         public int OrigRight { get; set; }
@@ -540,6 +571,7 @@ public sealed class SourceWindowKeepAlive : IDisposable
         {
             Hwnd = s.Hwnd,
             OrigStyle = s.OrigStyle,
+            OrigExStyle = s.OrigExStyle,
             OrigLeft = s.OrigRect.Left,
             OrigTop = s.OrigRect.Top,
             OrigRight = s.OrigRect.Right,
@@ -556,6 +588,7 @@ public sealed class SourceWindowKeepAlive : IDisposable
         {
             Hwnd = (nint)Hwnd,
             OrigStyle = (nint)OrigStyle,
+            OrigExStyle = (nint)OrigExStyle,
             OrigRect = new NativeMethods.RECT { Left = OrigLeft, Top = OrigTop, Right = OrigRight, Bottom = OrigBottom },
             NormalRect = new NativeMethods.RECT { Left = NormalLeft, Top = NormalTop, Right = NormalRight, Bottom = NormalBottom },
             WasMaximized = WasMaximized,

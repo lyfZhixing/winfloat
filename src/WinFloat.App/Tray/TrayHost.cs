@@ -1,3 +1,4 @@
+using System.Windows.Input;
 using H.NotifyIcon;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
@@ -43,26 +44,23 @@ public sealed class TrayHost : IDisposable
         // Recover any source windows left anchored off-screen after an unexpected crash.
         SourceWindowKeepAlive.RestoreOrphanedWindows();
 
-        _newSelectionItem = new MenuFlyoutItem();
-        _newSelectionItem.Click += (_, _) => StartSelection();
+        _newSelectionItem = new MenuFlyoutItem { Command = CreateCommand(StartSelection) };
 
-        _toggleVisibilityItem = new MenuFlyoutItem();
-        _toggleVisibilityItem.Click += (_, _) => ToggleAllVisibility();
+        _toggleVisibilityItem = new MenuFlyoutItem { Command = CreateCommand(ToggleAllVisibility) };
 
         _activeViewsSubMenu = new MenuFlyoutSubItem { Text = "当前悬浮视图" };
 
-        var settingsItem = new MenuFlyoutItem { Text = "偏好设置..." };
-        settingsItem.Click += (_, _) => OpenSettings();
+        var settingsItem = new MenuFlyoutItem { Text = "偏好设置...", Command = CreateCommand(OpenSettings) };
+        var checkUpdateItem = new MenuFlyoutItem { Text = "检查更新...", Command = CreateCommand(OpenSettingsAndCheckUpdate) };
 
         _startupItem = new ToggleMenuFlyoutItem
         {
             Text = "开机自启",
-            IsChecked = _sessionManager.Settings.LaunchAtStartup || StartupHelper.IsEnabled()
+            IsChecked = _sessionManager.Settings.LaunchAtStartup || StartupHelper.IsEnabled(),
+            Command = CreateCommand(ToggleStartup)
         };
-        _startupItem.Click += (_, _) => ToggleStartup();
 
-        var exitItem = new MenuFlyoutItem { Text = "退出 WinFloat" };
-        exitItem.Click += (_, _) => _onExit();
+        var exitItem = new MenuFlyoutItem { Text = "退出 WinFloat", Command = CreateCommand(_onExit) };
 
         var menu = new MenuFlyout();
         menu.Opening += (_, _) => UpdateMenuState();
@@ -72,6 +70,7 @@ public sealed class TrayHost : IDisposable
         menu.Items.Add(_activeViewsSubMenu);
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(settingsItem);
+        menu.Items.Add(checkUpdateItem);
         menu.Items.Add(_startupItem);
         menu.Items.Add(exitItem);
 
@@ -90,6 +89,7 @@ public sealed class TrayHost : IDisposable
             ToolTipText = "WinFloat",
             Icon = _trayIcon,
             Id = Guid.NewGuid(),
+            ContextMenuMode = ContextMenuMode.PopupMenu,
             ContextFlyout = menu
         };
 
@@ -184,7 +184,11 @@ public sealed class TrayHost : IDisposable
             window.MoveTo(pos.X, pos.Y);
 
             _windows[session.Id] = window;
-            window.SourceStateUpdated += state => session.SourceState = state;
+            window.SourceStateUpdated += state =>
+            {
+                session.SourceState = state;
+                _dispatcherQueue.TryEnqueue(UpdateMenuState);
+            };
             window.Closed += (_, _) =>
             {
                 _windows.Remove(session.Id);
@@ -193,6 +197,8 @@ public sealed class TrayHost : IDisposable
                 {
                     _lastWindowPosition = null;
                 }
+
+                UpdateMenuState();
             };
 
             window.Activate();
@@ -200,6 +206,8 @@ public sealed class TrayHost : IDisposable
             {
                 Win32WindowHelper.SetAlwaysOnTop(window.WindowHandle, true);
             }
+
+            UpdateMenuState();
 
             var exStyle = NativeMethods.GetWindowLongPtr(window.WindowHandle, NativeMethods.GWL_EXSTYLE);
             bool hasTopMost = (exStyle & NativeMethods.WS_EX_TOPMOST) != 0;
@@ -230,6 +238,8 @@ public sealed class TrayHost : IDisposable
                 window.SetVisibleAndSuspended(visible);
             }
         }
+
+        UpdateMenuState();
     }
 
     private void UpdateMenuState()
@@ -295,36 +305,47 @@ public sealed class TrayHost : IDisposable
 
             var sub = new MenuFlyoutSubItem { Text = $"{title}{badge}" };
 
-            var toggleItem = new MenuFlyoutItem { Text = captured.IsVisible ? "隐藏" : "显示" };
-            toggleItem.Click += (_, _) =>
+            var toggleItem = new MenuFlyoutItem
             {
-                captured.IsVisible = !captured.IsVisible;
-                if (_windows.TryGetValue(captured.Id, out var win))
+                Text = captured.IsVisible ? "隐藏" : "显示",
+                Command = CreateCommand(() =>
                 {
-                    win.SetVisibleAndSuspended(captured.IsVisible);
-                }
+                    captured.IsVisible = !captured.IsVisible;
+                    if (_windows.TryGetValue(captured.Id, out var win))
+                    {
+                        win.SetVisibleAndSuspended(captured.IsVisible);
+                    }
+
+                    UpdateMenuState();
+                })
             };
 
-            var jumpItem = new MenuFlyoutItem { Text = "跳回源窗口" };
-            jumpItem.Click += (_, _) =>
+            var jumpItem = new MenuFlyoutItem
             {
-                if (_windows.TryGetValue(captured.Id, out var win))
+                Text = "跳回源窗口",
+                Command = CreateCommand(() =>
                 {
-                    win.JumpToSource();
-                }
-                else
-                {
-                    Win32WindowHelper.ActivateSourceWindow(captured.Selection.TargetHwnd);
-                }
+                    if (_windows.TryGetValue(captured.Id, out var win))
+                    {
+                        win.JumpToSource();
+                    }
+                    else
+                    {
+                        Win32WindowHelper.ActivateSourceWindow(captured.Selection.TargetHwnd);
+                    }
+                })
             };
 
-            var closeItem = new MenuFlyoutItem { Text = "关闭" };
-            closeItem.Click += (_, _) =>
+            var closeItem = new MenuFlyoutItem
             {
-                if (_windows.TryGetValue(captured.Id, out var win))
+                Text = "关闭",
+                Command = CreateCommand(() =>
                 {
-                    win.Close();
-                }
+                    if (_windows.TryGetValue(captured.Id, out var win))
+                    {
+                        win.Close();
+                    }
+                })
             };
 
             sub.Items.Add(toggleItem);
@@ -342,9 +363,15 @@ public sealed class TrayHost : IDisposable
             return;
         }
 
-        _settingsWindow = new SettingsWindow(_sessionManager.Settings, ApplyUpdatedSettings);
+        _settingsWindow = new SettingsWindow(_sessionManager.Settings, ApplyUpdatedSettings, _onExit);
         _settingsWindow.Closed += (_, _) => _settingsWindow = null;
         _settingsWindow.Activate();
+    }
+
+    private void OpenSettingsAndCheckUpdate()
+    {
+        OpenSettings();
+        _settingsWindow?.TriggerUpdateCheck();
     }
 
     private void ApplyUpdatedSettings(AppSettings updated)
@@ -367,12 +394,14 @@ public sealed class TrayHost : IDisposable
             return;
         }
 
-        bool enabled = _startupItem.IsChecked;
+        bool currentlyEnabled = _sessionManager.Settings.LaunchAtStartup || StartupHelper.IsEnabled();
+        bool enabled = !currentlyEnabled;
         StartupHelper.SetEnabled(enabled);
 
         var settings = _sessionManager.Settings;
         settings.LaunchAtStartup = enabled;
         _sessionManager.SaveSettings(settings);
+        _startupItem.IsChecked = enabled;
     }
 
     private void CloseAllWindows()
@@ -385,6 +414,16 @@ public sealed class TrayHost : IDisposable
         _windows.Clear();
         _sessionManager.ClearSessions();
         _lastWindowPosition = null;
+        UpdateMenuState();
+    }
+
+    private ICommand CreateCommand(Action action) => new DispatcherCommand(_dispatcherQueue, action);
+
+    private sealed class DispatcherCommand(DispatcherQueue dispatcher, Action action) : ICommand
+    {
+        public event EventHandler? CanExecuteChanged { add { } remove { } }
+        public bool CanExecute(object? parameter) => true;
+        public void Execute(object? parameter) => dispatcher.TryEnqueue(() => action());
     }
 
     public void Dispose()
