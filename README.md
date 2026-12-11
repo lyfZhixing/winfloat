@@ -38,11 +38,10 @@
 ## 运行环境与使用方式
 
 - **系统要求**：Windows 10 (19041+) / Windows 11 (x64)
-- **运行时**：[.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0)
-- **直接运行**：前往 [Releases](https://github.com/lyfZhixing/winfloat/releases) 下载最新 Alpha 压缩包，解压后运行 `WinFloat.App.exe`（程序常驻系统托盘）。
-- **从源码构建**：
+- **直接运行（零依赖）**：前往 [Releases](https://github.com/lyfZhixing/winfloat/releases) 下载最新独立版压缩包（已内置 .NET 10 与 Windows App SDK 运行时），解压后直接运行 `WinFloat.App.exe` 即可（程序常驻系统托盘，无需额外安装任何运行环境）。
+- **从源码构建**（需安装 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)）：
   ```powershell
-  dotnet build WinFloat.sln -c Release -p:Platform=x64
+  dotnet publish src/WinFloat.App/WinFloat.App.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64
   ```
 
 ---
