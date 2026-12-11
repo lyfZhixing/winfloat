@@ -1,0 +1,62 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build WinFloat (Release x64)
+        run: dotnet build src/WinFloat.App/WinFloat.App.csproj -c Release -p:Platform=x64
+
+      - name: Package portable zip
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $outDir = "src/WinFloat.App/bin/x64/Release/net10.0-windows10.0.19041.0"
+          $zipName = "WinFloat-$tag-win-x64.zip"
+          Compress-Archive -Path "$outDir/*" -DestinationPath $zipName -Force
+          echo "ZIP_NAME=$zipName" >> $env:GITHUB_ENV
+
+      - name: Create GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $isPrerelease = $tag -match '-'
+          $notes = @"
+          ## WinFloat $tag
+
+          Windows 11 轻量级任意窗口/局部区域置顶悬浮视窗（Alpha 预览版）。
+
+          ### 核心功能
+          - **全局快捷键**：`Ctrl+Shift+F` 全屏选窗/拖拽镂空框选，`Ctrl+Shift+H` 老板键一键隐藏/显示全部悬浮窗
+          - **实时零拷贝渲染**：基于 WGC (`Windows.Graphics.Capture`) + Win2D 独立 `CanvasDevice`，支持多悬浮窗共存与无边框圆角置顶
+          - **悬浮窗交互**：按住自由拖动、等比例缩放、`Ctrl+滚轮` 调节纯内容透明度、5 档帧率切换（1/5/15/30/60 fps）与画面暂停
+          - **后台保活（收纳源窗口）**：顶栏闪电按钮/右键菜单一键将源窗口锚定至屏幕边缘 1px（防遮挡/最小化/切虚拟桌面静帧），双击画面或点击徽标一键唤醒，支持崩溃后自动归位
+
+          ### 运行方式
+          解压 ``$($env:ZIP_NAME)`` 后直接运行 ``WinFloat.App.exe``（需要 Windows 10 19041+ / Windows 11 x64 与 .NET 10 Desktop Runtime）。
+          "@
+          $notesFile = "release_notes.md"
+          Set-Content -Path $notesFile -Value $notes -Encoding UTF8
+          if ($isPrerelease) {
+            gh release create $tag $env:ZIP_NAME --title "WinFloat $tag" --notes-file $notesFile --prerelease
+          } else {
+            gh release create $tag $env:ZIP_NAME --title "WinFloat $tag" --notes-file $notesFile
+          }

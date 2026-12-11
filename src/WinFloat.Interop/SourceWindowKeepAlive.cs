@@ -1,0 +1,565 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using WinFloat.Core.Services;
+
+namespace WinFloat.Interop;
+
+/// <summary>
+/// Keeps a captured source window actively rendering at full frame rate even when the user
+/// switches windows, avoids minimizing it, or switches virtual desktops.
+/// Inspired by ZenCrop's 1px screen-edge HWND_TOPMOST anchor + ITaskbarList::DeleteTab,
+/// with reference counting and crash-safe persistence to %LocalAppData%\WinFloat\stashed_windows.json.
+/// </summary>
+public sealed class SourceWindowKeepAlive : IDisposable
+{
+    private static readonly object RegistrySync = new();
+    private static readonly Dictionary<nint, StashedWindowState> StashedWindows = [];
+    private static readonly string StashFilePath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "WinFloat",
+        "stashed_windows.json");
+
+    private static readonly Guid ClsidTaskbarList = new("56FDF344-FD6D-11D0-958A-006097C9A090");
+    private static readonly Guid ClsidVirtualDesktopManager = new("AA509086-5CA9-4C25-8F95-589D3C07B48A");
+
+    private readonly nint _targetHwnd;
+    private bool _isEnabled;
+    private bool _isDisposed;
+
+    public SourceWindowKeepAlive(nint targetHwnd)
+    {
+        _targetHwnd = targetHwnd;
+    }
+
+    public bool IsEnabled => _isEnabled;
+
+    /// <summary>
+    /// Restores any windows left stashed at the screen edge from a previous abnormal termination.
+    /// Safe to call once on application startup.
+    /// </summary>
+    public static void RestoreOrphanedWindows()
+    {
+        lock (RegistrySync)
+        {
+            if (!File.Exists(StashFilePath))
+            {
+                return;
+            }
+
+            try
+            {
+                string json = File.ReadAllText(StashFilePath);
+                var records = JsonSerializer.Deserialize<List<PersistedStashRecord>>(json);
+                if (records is { Count: > 0 })
+                {
+                    foreach (var record in records)
+                    {
+                        nint hwnd = (nint)record.Hwnd;
+                        if (hwnd != 0 && NativeMethods.IsWindow(hwnd))
+                        {
+                            AppLog.Info($"Restoring orphaned stashed window hwnd=0x{hwnd:X}");
+                            RestoreWindowInternal(record.ToRuntimeState());
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("RestoreOrphanedWindows failed", ex);
+            }
+            finally
+            {
+                TryDeleteStashFile();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Stashes the target window at the right virtual-screen edge (1px overlapping + HWND_TOPMOST)
+    /// and removes its taskbar button via ITaskbarList so Chromium/WinUI/Win32 apps keep rendering.
+    /// Returns false if the window cannot be moved (e.g. UIPI elevated window).
+    /// </summary>
+    public bool Enable()
+    {
+        if (_isDisposed || _isEnabled)
+        {
+            return _isEnabled;
+        }
+
+        if (_targetHwnd == 0 || !NativeMethods.IsWindow(_targetHwnd))
+        {
+            return false;
+        }
+
+        lock (RegistrySync)
+        {
+            if (StashedWindows.TryGetValue(_targetHwnd, out var existing))
+            {
+                existing.RefCount++;
+                _isEnabled = true;
+                AppLog.Info($"SourceWindowKeepAlive ref++ hwnd=0x{_targetHwnd:X}, refCount={existing.RefCount}");
+                return true;
+            }
+
+            // If currently minimized, restore without activating so we capture its real size and resume DWM rendering.
+            if (NativeMethods.IsIconic(_targetHwnd))
+            {
+                NativeMethods.ShowWindow(_targetHwnd, NativeMethods.SW_SHOWNOACTIVATE);
+            }
+
+            nint origStyle = NativeMethods.GetWindowLongPtr(_targetHwnd, NativeMethods.GWL_STYLE);
+            nint origExStyle = NativeMethods.GetWindowLongPtr(_targetHwnd, NativeMethods.GWL_EXSTYLE);
+            if (!NativeMethods.GetWindowRect(_targetHwnd, out var origRect))
+            {
+                return false;
+            }
+
+            var placement = new NativeMethods.WINDOWPLACEMENT
+            {
+                length = Marshal.SizeOf<NativeMethods.WINDOWPLACEMENT>()
+            };
+            bool hasPlacement = NativeMethods.GetWindowPlacement(_targetHwnd, ref placement);
+            bool wasMaximized = hasPlacement && placement.showCmd == NativeMethods.SW_SHOWMAXIMIZED;
+            bool wasTopMost = (origExStyle & NativeMethods.WS_EX_TOPMOST) != 0;
+
+            int virtualRight = NativeMethods.GetSystemMetrics(NativeMethods.SM_XVIRTUALSCREEN)
+                             + NativeMethods.GetSystemMetrics(NativeMethods.SM_CXVIRTUALSCREEN);
+            int targetX = virtualRight - 1;
+            int targetY = Math.Max(0, NativeMethods.GetSystemMetrics(NativeMethods.SM_YVIRTUALSCREEN));
+
+            int origWidth = Math.Max(1, origRect.Width);
+            int origHeight = Math.Max(1, origRect.Height);
+
+            bool moved;
+            if (wasMaximized)
+            {
+                // Strip WS_MAXIMIZE while keeping exact physical dimensions so normalized crop coordinates do not drift.
+                nint unmaxStyle = origStyle & ~NativeMethods.WS_MAXIMIZE;
+                NativeMethods.SetWindowLongPtr(_targetHwnd, NativeMethods.GWL_STYLE, unmaxStyle);
+                moved = NativeMethods.SetWindowPos(
+                    _targetHwnd,
+                    NativeMethods.HWND_TOPMOST,
+                    targetX,
+                    targetY,
+                    origWidth,
+                    origHeight,
+                    NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
+            }
+            else
+            {
+                moved = NativeMethods.SetWindowPos(
+                    _targetHwnd,
+                    NativeMethods.HWND_TOPMOST,
+                    targetX,
+                    targetY,
+                    0,
+                    0,
+                    NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
+            }
+
+            // Verify actual movement (UIPI blocks SetWindowPos on elevated windows).
+            if (!moved || !NativeMethods.GetWindowRect(_targetHwnd, out var afterRect) || Math.Abs(afterRect.Left - targetX) > 16)
+            {
+                if (wasMaximized)
+                {
+                    NativeMethods.SetWindowLongPtr(_targetHwnd, NativeMethods.GWL_STYLE, origStyle);
+                }
+
+                AppLog.Info($"SourceWindowKeepAlive blocked (likely UIPI) hwnd=0x{_targetHwnd:X}, moved={moved}");
+                return false;
+            }
+
+            // Hide taskbar button without touching WS_EX_TOOLWINDOW (preserving native frame/client metrics).
+            TrySetTaskbarTab(_targetHwnd, visible: false);
+
+            var state = new StashedWindowState
+            {
+                Hwnd = _targetHwnd,
+                OrigStyle = origStyle,
+                OrigRect = origRect,
+                NormalRect = hasPlacement ? placement.rcNormalPosition : origRect,
+                WasMaximized = wasMaximized,
+                WasTopMost = wasTopMost,
+                AnchorX = targetX,
+                AnchorY = targetY,
+                OrigWidth = origWidth,
+                OrigHeight = origHeight,
+                RefCount = 1
+            };
+
+            StashedWindows[_targetHwnd] = state;
+            PersistStashRegistryLocked();
+            _isEnabled = true;
+
+            AppLog.Info($"SourceWindowKeepAlive enabled hwnd=0x{_targetHwnd:X}, anchor=({targetX},{targetY}), size={origWidth}x{origHeight}, wasMax={wasMaximized}");
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Ensures the stashed source window stays un-minimized, anchored at the 1px edge, and on the current virtual desktop.
+    /// Call periodically while keep-alive is active.
+    /// </summary>
+    public void Maintain(nint hostWindowHwnd)
+    {
+        if (_isDisposed || !_isEnabled || _targetHwnd == 0 || !NativeMethods.IsWindow(_targetHwnd))
+        {
+            return;
+        }
+
+        StashedWindowState? state;
+        lock (RegistrySync)
+        {
+            StashedWindows.TryGetValue(_targetHwnd, out state);
+        }
+
+        if (state is null)
+        {
+            return;
+        }
+
+        // Prevent accidental re-minimization while keep-alive is active.
+        if (NativeMethods.IsIconic(_targetHwnd))
+        {
+            NativeMethods.ShowWindow(_targetHwnd, NativeMethods.SW_SHOWNOACTIVATE);
+            NativeMethods.SetWindowPos(
+                _targetHwnd,
+                NativeMethods.HWND_TOPMOST,
+                state.AnchorX,
+                state.AnchorY,
+                state.OrigWidth,
+                state.OrigHeight,
+                NativeMethods.SWP_NOACTIVATE);
+            return;
+        }
+
+        // If user switched virtual desktop and source window became cloaked, try bringing it to current desktop.
+        if (Win32WindowHelper.IsCloaked(_targetHwnd))
+        {
+            bool movedDesktop = TryMoveToCurrentVirtualDesktop(_targetHwnd, hostWindowHwnd);
+            if (!movedDesktop)
+            {
+                // Fallback: re-showing a non-elevated window via SW_HIDE -> SW_SHOWNOACTIVATE places it on the active desktop.
+                NativeMethods.ShowWindow(_targetHwnd, NativeMethods.SW_HIDE);
+                NativeMethods.ShowWindow(_targetHwnd, NativeMethods.SW_SHOWNOACTIVATE);
+                TrySetTaskbarTab(_targetHwnd, visible: false);
+            }
+
+            NativeMethods.SetWindowPos(
+                _targetHwnd,
+                NativeMethods.HWND_TOPMOST,
+                state.AnchorX,
+                state.AnchorY,
+                state.OrigWidth,
+                state.OrigHeight,
+                NativeMethods.SWP_NOACTIVATE);
+        }
+    }
+
+    /// <summary>Restores the source window back to its original position, taskbar tab, and Z-order.</summary>
+    public void Disable()
+    {
+        if (!_isEnabled)
+        {
+            return;
+        }
+
+        _isEnabled = false;
+
+        lock (RegistrySync)
+        {
+            if (!StashedWindows.TryGetValue(_targetHwnd, out var state))
+            {
+                return;
+            }
+
+            state.RefCount--;
+            if (state.RefCount > 0)
+            {
+                AppLog.Info($"SourceWindowKeepAlive ref-- hwnd=0x{_targetHwnd:X}, refCount={state.RefCount}");
+                return;
+            }
+
+            StashedWindows.Remove(_targetHwnd);
+            PersistStashRegistryLocked();
+
+            if (NativeMethods.IsWindow(_targetHwnd))
+            {
+                RestoreWindowInternal(state);
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_isDisposed)
+        {
+            return;
+        }
+
+        _isDisposed = true;
+        Disable();
+    }
+
+    private static void RestoreWindowInternal(StashedWindowState state)
+    {
+        nint hwnd = state.Hwnd;
+        TrySetTaskbarTab(hwnd, visible: true);
+
+        nint zAfter = state.WasTopMost ? NativeMethods.HWND_TOPMOST : NativeMethods.HWND_NOTOPMOST;
+        if (state.WasMaximized)
+        {
+            var normal = state.NormalRect;
+            NativeMethods.SetWindowPos(
+                hwnd,
+                zAfter,
+                normal.Left,
+                normal.Top,
+                Math.Max(160, normal.Width),
+                Math.Max(90, normal.Height),
+                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
+
+            NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_STYLE, state.OrigStyle);
+
+            var placement = new NativeMethods.WINDOWPLACEMENT
+            {
+                length = Marshal.SizeOf<NativeMethods.WINDOWPLACEMENT>(),
+                showCmd = NativeMethods.SW_SHOWMAXIMIZED,
+                rcNormalPosition = normal
+            };
+            NativeMethods.SetWindowPlacement(hwnd, ref placement);
+        }
+        else
+        {
+            var orig = state.OrigRect;
+            NativeMethods.SetWindowPos(
+                hwnd,
+                zAfter,
+                orig.Left,
+                orig.Top,
+                Math.Max(160, orig.Width),
+                Math.Max(90, orig.Height),
+                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
+        }
+
+        AppLog.Info($"SourceWindowKeepAlive restored hwnd=0x{hwnd:X}, wasMax={state.WasMaximized}");
+    }
+
+    private static void TrySetTaskbarTab(nint hwnd, bool visible)
+    {
+        try
+        {
+            var taskbarType = Type.GetTypeFromCLSID(ClsidTaskbarList);
+            if (taskbarType is null)
+            {
+                return;
+            }
+
+            if (Activator.CreateInstance(taskbarType) is ITaskbarList taskbar)
+            {
+                try
+                {
+                    if (taskbar.HrInit() == 0)
+                    {
+                        if (visible)
+                        {
+                            taskbar.AddTab(hwnd);
+                        }
+                        else
+                        {
+                            taskbar.DeleteTab(hwnd);
+                        }
+                    }
+                }
+                finally
+                {
+                    Marshal.ReleaseComObject(taskbar);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error($"ITaskbarList(visible={visible}) failed for hwnd=0x{hwnd:X}", ex);
+        }
+    }
+
+    private static bool TryMoveToCurrentVirtualDesktop(nint targetHwnd, nint hostWindowHwnd)
+    {
+        try
+        {
+            var vdmType = Type.GetTypeFromCLSID(ClsidVirtualDesktopManager);
+            if (vdmType is null)
+            {
+                return false;
+            }
+
+            if (Activator.CreateInstance(vdmType) is IVirtualDesktopManager vdm)
+            {
+                try
+                {
+                    if (vdm.IsWindowOnCurrentVirtualDesktop(targetHwnd, out bool onCurrent) == 0 && onCurrent)
+                    {
+                        return true;
+                    }
+
+                    Guid desktopId = Guid.Empty;
+                    if (hostWindowHwnd != 0)
+                    {
+                        vdm.GetWindowDesktopId(hostWindowHwnd, out desktopId);
+                    }
+
+                    if (desktopId == Guid.Empty)
+                    {
+                        nint fg = NativeMethods.GetForegroundWindow();
+                        if (fg != 0)
+                        {
+                            vdm.GetWindowDesktopId(fg, out desktopId);
+                        }
+                    }
+
+                    if (desktopId != Guid.Empty && vdm.MoveWindowToDesktop(targetHwnd, ref desktopId) == 0)
+                    {
+                        return true;
+                    }
+                }
+                finally
+                {
+                    Marshal.ReleaseComObject(vdm);
+                }
+            }
+        }
+        catch
+        {
+            // Expected for cross-process windows on some Windows builds; caller falls back gracefully.
+        }
+
+        return false;
+    }
+
+    private static void PersistStashRegistryLocked()
+    {
+        try
+        {
+            if (StashedWindows.Count == 0)
+            {
+                TryDeleteStashFile();
+                return;
+            }
+
+            var dir = Path.GetDirectoryName(StashFilePath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            var records = StashedWindows.Values.Select(PersistedStashRecord.FromRuntimeState).ToList();
+            File.WriteAllText(StashFilePath, JsonSerializer.Serialize(records));
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("PersistStashRegistryLocked failed", ex);
+        }
+    }
+
+    private static void TryDeleteStashFile()
+    {
+        try
+        {
+            if (File.Exists(StashFilePath))
+            {
+                File.Delete(StashFilePath);
+            }
+        }
+        catch
+        {
+            // Ignore cleanup errors.
+        }
+    }
+
+    [ComImport]
+    [Guid("56FDF342-FD6D-11D0-958A-006097C9A090")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface ITaskbarList
+    {
+        [PreserveSig]
+        int HrInit();
+        [PreserveSig]
+        int AddTab(nint hwnd);
+        [PreserveSig]
+        int DeleteTab(nint hwnd);
+        [PreserveSig]
+        int ActivateTab(nint hwnd);
+        [PreserveSig]
+        int SetActiveAlt(nint hwnd);
+    }
+
+    [ComImport]
+    [Guid("A5CD92FF-29BE-454C-8D04-D82879FB3F1B")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IVirtualDesktopManager
+    {
+        [PreserveSig]
+        int IsWindowOnCurrentVirtualDesktop(nint topLevelWindow, [MarshalAs(UnmanagedType.Bool)] out bool onCurrentDesktop);
+        [PreserveSig]
+        int GetWindowDesktopId(nint topLevelWindow, out Guid desktopId);
+        [PreserveSig]
+        int MoveWindowToDesktop(nint topLevelWindow, ref Guid desktopId);
+    }
+
+    private sealed class StashedWindowState
+    {
+        public nint Hwnd { get; init; }
+        public nint OrigStyle { get; init; }
+        public NativeMethods.RECT OrigRect { get; init; }
+        public NativeMethods.RECT NormalRect { get; init; }
+        public bool WasMaximized { get; init; }
+        public bool WasTopMost { get; init; }
+        public int AnchorX { get; init; }
+        public int AnchorY { get; init; }
+        public int OrigWidth { get; init; }
+        public int OrigHeight { get; init; }
+        public int RefCount { get; set; }
+    }
+
+    private sealed class PersistedStashRecord
+    {
+        public long Hwnd { get; set; }
+        public long OrigStyle { get; set; }
+        public int OrigLeft { get; set; }
+        public int OrigTop { get; set; }
+        public int OrigRight { get; set; }
+        public int OrigBottom { get; set; }
+        public int NormalLeft { get; set; }
+        public int NormalTop { get; set; }
+        public int NormalRight { get; set; }
+        public int NormalBottom { get; set; }
+        public bool WasMaximized { get; set; }
+        public bool WasTopMost { get; set; }
+
+        public static PersistedStashRecord FromRuntimeState(StashedWindowState s) => new()
+        {
+            Hwnd = s.Hwnd,
+            OrigStyle = s.OrigStyle,
+            OrigLeft = s.OrigRect.Left,
+            OrigTop = s.OrigRect.Top,
+            OrigRight = s.OrigRect.Right,
+            OrigBottom = s.OrigRect.Bottom,
+            NormalLeft = s.NormalRect.Left,
+            NormalTop = s.NormalRect.Top,
+            NormalRight = s.NormalRect.Right,
+            NormalBottom = s.NormalRect.Bottom,
+            WasMaximized = s.WasMaximized,
+            WasTopMost = s.WasTopMost
+        };
+
+        public StashedWindowState ToRuntimeState() => new()
+        {
+            Hwnd = (nint)Hwnd,
+            OrigStyle = (nint)OrigStyle,
+            OrigRect = new NativeMethods.RECT { Left = OrigLeft, Top = OrigTop, Right = OrigRight, Bottom = OrigBottom },
+            NormalRect = new NativeMethods.RECT { Left = NormalLeft, Top = NormalTop, Right = NormalRight, Bottom = NormalBottom },
+            WasMaximized = WasMaximized,
+            WasTopMost = WasTopMost
+        };
+    }
+}

@@ -1,0 +1,31 @@
+## .NET / Visual Studio / WinUI 3
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.cache
+*.log
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+ARM64/
+bld/
+[Bb]in/
+[Oo]bj/
+TestResults/
+*.nupkg
+*.snupkg
+*.appx
+*.msix
+*.zip
+
+## OS / Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
