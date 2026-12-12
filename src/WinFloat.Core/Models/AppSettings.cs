@@ -8,6 +8,9 @@ public sealed class AppSettings
     public bool LaunchAtStartup { get; set; } = false;
     public FloatingViewOptions Defaults { get; set; } = new();
     public HotkeySettings Hotkeys { get; set; } = new();
+
+    /// <summary>Per-application (process name) remembered KeepSourceAlive preference.</summary>
+    public Dictionary<string, bool> PerAppKeepAlive { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 /// <summary>Global hotkey bindings.</summary>

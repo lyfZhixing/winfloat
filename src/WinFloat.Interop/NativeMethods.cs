@@ -61,9 +61,19 @@ public static partial class NativeMethods
     public const int DWMWCP_ROUND = 2;
     public const int DWMWCP_ROUNDSMALL = 3;
 
+    public const int WM_NCCALCSIZE = 0x0083;
+    public const int WM_NCHITTEST = 0x0084;
     public const int WM_NCLBUTTONDOWN = 0x00A1;
     public const int WM_SIZING = 0x0214;
     public const nint HTCAPTION = 2;
+    public const nint HTLEFT = 10;
+    public const nint HTRIGHT = 11;
+    public const nint HTTOP = 12;
+    public const nint HTTOPLEFT = 13;
+    public const nint HTTOPRIGHT = 14;
+    public const nint HTBOTTOM = 15;
+    public const nint HTBOTTOMLEFT = 16;
+    public const nint HTBOTTOMRIGHT = 17;
 
     public const int SW_SHOWNORMAL = 1;
     public const int SW_SHOWMAXIMIZED = 3;

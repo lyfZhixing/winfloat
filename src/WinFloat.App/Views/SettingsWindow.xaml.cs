@@ -120,7 +120,8 @@ public sealed partial class SettingsWindow : Window
             {
                 StartSelection = selHotkey,
                 ToggleAllVisibility = togHotkey
-            }
+            },
+            PerAppKeepAlive = new Dictionary<string, bool>(_current.PerAppKeepAlive, StringComparer.OrdinalIgnoreCase)
         };
 
         StartupHelper.SetEnabled(updated.LaunchAtStartup);

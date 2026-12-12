@@ -34,6 +34,7 @@ public sealed partial class FloatingViewWindow : Window
     private readonly WindowMessageMonitor _messageMonitor;
     private readonly SourceWindowKeepAlive _sourceKeepAlive;
     private readonly Action? _onCloseAllRequested;
+    private readonly Action<bool>? _onKeepAlivePreferenceChanged;
 
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _hoverShowTimer;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _hoverHideTimer;
@@ -44,6 +45,7 @@ public sealed partial class FloatingViewWindow : Window
     private bool _isPointerInside;
     private bool _isPointerDown;
     private bool _isDraggingWindow;
+    private bool _isTemporarilyWoken;
     private NativeMethods.POINT _dragStartCursor;
     private NativeMethods.RECT _dragStartRect;
     private bool _isSuspendedByVisibility;
@@ -52,11 +54,13 @@ public sealed partial class FloatingViewWindow : Window
     public FloatingViewWindow(
         SelectionResult selection,
         FloatingViewOptions? options = null,
-        Action? onCloseAllRequested = null)
+        Action? onCloseAllRequested = null,
+        Action<bool>? onKeepAlivePreferenceChanged = null)
     {
         _selection = selection;
         _options = options ?? new FloatingViewOptions();
         _onCloseAllRequested = onCloseAllRequested;
+        _onKeepAlivePreferenceChanged = onKeepAlivePreferenceChanged;
 
         InitializeComponent();
 
@@ -120,10 +124,10 @@ public sealed partial class FloatingViewWindow : Window
             }
         };
 
-        ConfigureWindowChromeAndStyles();
-
         _messageMonitor = new WindowMessageMonitor(_hwnd);
         _messageMonitor.WindowMessageReceived += OnWindowMessageReceived;
+
+        ConfigureWindowChromeAndStyles();
 
         // Use a dedicated D3D11 CanvasDevice per floating window so multiple coexisting views
         // never contend or deadlock on the shared XAML/Win2D device lock.
@@ -150,7 +154,7 @@ public sealed partial class FloatingViewWindow : Window
 
         if (_options.KeepSourceAlive)
         {
-            SetKeepSourceAlive(true, showToast: false);
+            SetKeepSourceAlive(true, showToast: false, persistPreference: false);
         }
     }
 
@@ -174,15 +178,40 @@ public sealed partial class FloatingViewWindow : Window
         AppWindow.Move(new PointInt32(x, y));
     }
 
-    /// <summary>Restores the source window if stashed/minimized and brings it to the foreground.</summary>
+    /// <summary>Restores the source window temporarily for this session without changing the remembered per-app KeepAlive default.</summary>
     public void JumpToSource()
     {
         if (_sourceKeepAlive.IsEnabled)
         {
-            SetKeepSourceAlive(false, showToast: false);
+            _isTemporarilyWoken = true;
+            SetKeepSourceAlive(false, showToast: false, persistPreference: false);
+            Win32WindowHelper.ActivateSourceWindow(_selection.TargetHwnd);
+            ShowToast("已临时唤醒 · 再次双击收回后台", 1400);
+            return;
         }
 
         Win32WindowHelper.ActivateSourceWindow(_selection.TargetHwnd);
+    }
+
+    private void ToggleWakeOrRestash()
+    {
+        if (_sourceKeepAlive.IsEnabled)
+        {
+            JumpToSource();
+        }
+        else if (_isTemporarilyWoken)
+        {
+            _isTemporarilyWoken = false;
+            SetKeepSourceAlive(true, showToast: false, persistPreference: false);
+            if (_sourceKeepAlive.IsEnabled)
+            {
+                ShowToast("已收回后台保活", 1000);
+            }
+        }
+        else
+        {
+            Win32WindowHelper.ActivateSourceWindow(_selection.TargetHwnd);
+        }
     }
 
     /// <summary>Applies the requested ElementTheme (System / Light / Dark) to the window root.</summary>
@@ -229,6 +258,44 @@ public sealed partial class FloatingViewWindow : Window
 
     private void OnWindowMessageReceived(object? sender, WindowMessageEventArgs e)
     {
+        if (e.Message.MessageId == NativeMethods.WM_NCCALCSIZE && e.Message.WParam != 0)
+        {
+            // Eliminate the 6px Windows 11 top non-client white strip on borderless resizable WinUI 3 windows.
+            e.Handled = true;
+            e.Result = 0;
+            return;
+        }
+
+        if (e.Message.MessageId == NativeMethods.WM_NCHITTEST &&
+            NativeMethods.GetWindowRect(_hwnd, out var rect))
+        {
+            int x = unchecked((short)(e.Message.LParam & 0xFFFF));
+            int y = unchecked((short)((e.Message.LParam >> 16) & 0xFFFF));
+            const int resizeGrip = 6;
+
+            bool left = x >= rect.Left && x < rect.Left + resizeGrip;
+            bool right = x <= rect.Right && x > rect.Right - resizeGrip;
+            bool top = y >= rect.Top && y < rect.Top + resizeGrip;
+            bool bottom = y <= rect.Bottom && y > rect.Bottom - resizeGrip;
+
+            nint hit = 0;
+            if (top && left) hit = NativeMethods.HTTOPLEFT;
+            else if (top && right) hit = NativeMethods.HTTOPRIGHT;
+            else if (bottom && left) hit = NativeMethods.HTBOTTOMLEFT;
+            else if (bottom && right) hit = NativeMethods.HTBOTTOMRIGHT;
+            else if (left) hit = NativeMethods.HTLEFT;
+            else if (right) hit = NativeMethods.HTRIGHT;
+            else if (top) hit = NativeMethods.HTTOP;
+            else if (bottom) hit = NativeMethods.HTBOTTOM;
+
+            if (hit != 0)
+            {
+                e.Handled = true;
+                e.Result = hit;
+                return;
+            }
+        }
+
         if (e.Message.MessageId == NativeMethods.WM_SIZING)
         {
             _aspectRatioSizer.Apply((nint)e.Message.WParam, e.Message.LParam);
@@ -288,6 +355,11 @@ public sealed partial class FloatingViewWindow : Window
                 if (_sourceKeepAlive.IsEnabled)
                 {
                     StatusBadgeText.Text = "后台保活 · 双击画面唤醒";
+                    StatusBadge.Visibility = Visibility.Visible;
+                }
+                else if (_isTemporarilyWoken)
+                {
+                    StatusBadgeText.Text = "已临时唤醒 · 双击收回后台";
                     StatusBadge.Visibility = Visibility.Visible;
                 }
                 else
@@ -436,7 +508,7 @@ public sealed partial class FloatingViewWindow : Window
 
     private void OnRootDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
-        JumpToSource();
+        ToggleWakeOrRestash();
         e.Handled = true;
     }
 
@@ -494,7 +566,7 @@ public sealed partial class FloatingViewWindow : Window
         _toastHideTimer.Start();
     }
 
-    private void SetKeepSourceAlive(bool enable, bool showToast)
+    private void SetKeepSourceAlive(bool enable, bool showToast, bool persistPreference)
     {
         if (enable)
         {
@@ -516,9 +588,14 @@ public sealed partial class FloatingViewWindow : Window
             KeepAliveMenuItem.IsChecked = true;
             _keepAliveTimer.Start();
             UpdateStatusBadge(_captureSource.State);
+            if (persistPreference)
+            {
+                _onKeepAlivePreferenceChanged?.Invoke(true);
+            }
+
             if (showToast)
             {
-                ShowToast("已开启后台保活 · 双击画面可唤醒", 1200);
+                ShowToast(persistPreference ? "已开启后台保活（已记住此应用）" : "已开启后台保活 · 双击画面可唤醒", 1200);
             }
         }
         else
@@ -529,24 +606,29 @@ public sealed partial class FloatingViewWindow : Window
             KeepAliveButton.IsChecked = false;
             KeepAliveMenuItem.IsChecked = false;
             UpdateStatusBadge(_captureSource.State);
+            if (persistPreference)
+            {
+                _onKeepAlivePreferenceChanged?.Invoke(false);
+            }
+
             if (showToast)
             {
-                ShowToast("已恢复源窗口", 900);
+                ShowToast(persistPreference ? "已关闭后台保活（已记住此应用）" : "已恢复源窗口", 900);
             }
         }
     }
 
     private void OnTitleDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
-        JumpToSource();
+        ToggleWakeOrRestash();
         e.Handled = true;
     }
 
     private void OnStatusBadgeTapped(object sender, TappedRoutedEventArgs e)
     {
-        if (_captureSource.State == SourceState.Minimized || _sourceKeepAlive.IsEnabled)
+        if (_captureSource.State == SourceState.Minimized || _sourceKeepAlive.IsEnabled || _isTemporarilyWoken)
         {
-            JumpToSource();
+            ToggleWakeOrRestash();
             e.Handled = true;
         }
     }
@@ -602,12 +684,14 @@ public sealed partial class FloatingViewWindow : Window
 
     private void OnKeepAliveClick(object sender, RoutedEventArgs e)
     {
-        SetKeepSourceAlive(KeepAliveButton.IsChecked == true, showToast: true);
+        _isTemporarilyWoken = false;
+        SetKeepSourceAlive(KeepAliveButton.IsChecked == true, showToast: true, persistPreference: true);
     }
 
     private void OnKeepAliveMenuClick(object sender, RoutedEventArgs e)
     {
-        SetKeepSourceAlive(KeepAliveMenuItem.IsChecked, showToast: true);
+        _isTemporarilyWoken = false;
+        SetKeepSourceAlive(KeepAliveMenuItem.IsChecked, showToast: true, persistPreference: true);
     }
 
     private void OnJumpToSourceClick(object sender, RoutedEventArgs e)

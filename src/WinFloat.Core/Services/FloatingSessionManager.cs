@@ -24,7 +24,7 @@ public sealed class FloatingSessionManager
     public IReadOnlyList<FloatingSession> Sessions => _sessions;
     public bool AllHidden { get; set; }
 
-    public FloatingSession CreateSession(SelectionResult selection)
+    public FloatingSession CreateSession(SelectionResult selection, string? appKey = null)
     {
         var defaults = Settings.Defaults;
         var options = new FloatingViewOptions
@@ -33,7 +33,7 @@ public sealed class FloatingSessionManager
             ContentOpacity = defaults.ContentOpacity,
             IsAlwaysOnTop = defaults.IsAlwaysOnTop,
             ShowOnAllDesktops = defaults.ShowOnAllDesktops,
-            KeepSourceAlive = defaults.KeepSourceAlive,
+            KeepSourceAlive = ResolveKeepSourceAlive(appKey),
             CornerRadius = defaults.CornerRadius,
             IsPaused = false
         };
@@ -41,6 +41,29 @@ public sealed class FloatingSessionManager
         var session = new FloatingSession(selection, options);
         _sessions.Add(session);
         return session;
+    }
+
+    public bool ResolveKeepSourceAlive(string? appKey)
+    {
+        if (!string.IsNullOrWhiteSpace(appKey) &&
+            Settings.PerAppKeepAlive.TryGetValue(appKey, out bool remembered))
+        {
+            return remembered;
+        }
+
+        return Settings.Defaults.KeepSourceAlive;
+    }
+
+    public void SetAppKeepAlivePreference(string? appKey, bool keepAlive)
+    {
+        if (string.IsNullOrWhiteSpace(appKey))
+        {
+            return;
+        }
+
+        Settings.PerAppKeepAlive[appKey] = keepAlive;
+        _settingsStore.Save(Settings);
+        AppLog.Info($"PerAppKeepAlive saved: {appKey}={keepAlive}");
     }
 
     public void RemoveSession(Guid sessionId)

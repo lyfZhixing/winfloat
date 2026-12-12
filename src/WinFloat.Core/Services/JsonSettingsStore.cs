@@ -52,6 +52,9 @@ public sealed class JsonSettingsStore : ISettingsStore
 
             loaded.Defaults ??= new FloatingViewOptions();
             loaded.Hotkeys ??= new HotkeySettings();
+            loaded.PerAppKeepAlive = new Dictionary<string, bool>(
+                loaded.PerAppKeepAlive ?? [],
+                StringComparer.OrdinalIgnoreCase);
             return loaded;
         }
         catch

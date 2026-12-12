@@ -161,8 +161,13 @@ public sealed class TrayHost : IDisposable
         AppLog.Info($"OpenFloatingView start hwnd=0x{selection.TargetHwnd:X}");
         try
         {
-            var session = _sessionManager.CreateSession(selection);
-            var window = new FloatingViewWindow(selection, session.Options, onCloseAllRequested: CloseAllWindows);
+            string? appKey = Win32WindowHelper.TryGetProcessKey(selection.TargetHwnd);
+            var session = _sessionManager.CreateSession(selection, appKey);
+            var window = new FloatingViewWindow(
+                selection,
+                session.Options,
+                onCloseAllRequested: CloseAllWindows,
+                onKeepAlivePreferenceChanged: enabled => _sessionManager.SetAppKeepAlivePreference(appKey, enabled));
             window.ApplyTheme(_sessionManager.Settings.Theme);
 
             // Stagger new floating window relative to the previous active window inside primary work area.

@@ -112,6 +112,32 @@ public static class Win32WindowHelper
             out int cloaked,
             sizeof(int)) == 0 && cloaked != 0;
     }
+
+    /// <summary>Returns a normalized process name key (e.g. "chrome", "windowsterminal") for per-app settings.</summary>
+    public static string? TryGetProcessKey(nint hwnd)
+    {
+        if (hwnd == 0 || !NativeMethods.IsWindow(hwnd))
+        {
+            return null;
+        }
+
+        NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
+        if (pid == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            using var proc = System.Diagnostics.Process.GetProcessById((int)pid);
+            string name = proc.ProcessName.Trim();
+            return string.IsNullOrWhiteSpace(name) ? null : name.ToLowerInvariant();
+        }
+        catch
+        {
+            return null;
+        }
+    }
 }
 
 /// <summary>
