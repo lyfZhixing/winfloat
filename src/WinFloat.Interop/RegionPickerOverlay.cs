@@ -171,6 +171,10 @@ public sealed class RegionPickerOverlay
         NativeMethods.ShowWindow(backdropHwnd, NativeMethods.SW_SHOW);
         NativeMethods.SetForegroundWindow(backdropHwnd);
         NativeMethods.SetCapture(backdropHwnd);
+        if (crossCursor != 0)
+        {
+            NativeMethods.SetCursor(crossCursor);
+        }
 
         if (NativeMethods.GetCursorPos(out var initialPt))
         {
@@ -265,6 +269,12 @@ public sealed class RegionPickerOverlay
                     return 0;
 
                 case NativeMethods.WM_MOUSEMOVE:
+                    // Windows suppresses WM_SETCURSOR while SetCapture is active, so enforce crosshair here too.
+                    if (_crossCursor != 0)
+                    {
+                        NativeMethods.SetCursor(_crossCursor);
+                    }
+
                     if (NativeMethods.GetCursorPos(out var movePt))
                     {
                         if (_isDragging)

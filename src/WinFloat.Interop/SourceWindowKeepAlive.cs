@@ -137,6 +137,8 @@ public sealed class SourceWindowKeepAlive : IDisposable
             int origWidth = Math.Max(1, origRect.Width);
             int origHeight = Math.Max(1, origRect.Height);
 
+            Guid origDesktopId = TryGetWindowDesktopId(_targetHwnd);
+
             // Apply WS_EX_TOOLWINDOW (and strip WS_EX_APPWINDOW) while stashed so Windows 11
             // keeps the anchored source window un-cloaked across ALL virtual desktops without SW_HIDE.
             nint stashedExStyle = (origExStyle | NativeMethods.WS_EX_TOOLWINDOW) & ~NativeMethods.WS_EX_APPWINDOW;
@@ -197,6 +199,7 @@ public sealed class SourceWindowKeepAlive : IDisposable
                 Hwnd = _targetHwnd,
                 OrigStyle = origStyle,
                 OrigExStyle = origExStyle,
+                OrigDesktopId = origDesktopId,
                 OrigRect = origRect,
                 NormalRect = hasPlacement ? placement.rcNormalPosition : origRect,
                 WasMaximized = wasMaximized,
@@ -331,8 +334,12 @@ public sealed class SourceWindowKeepAlive : IDisposable
         // 1. Restore original extended style (removes WS_EX_TOOLWINDOW & restores WS_EX_APPWINDOW / TopMost flags).
         NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, state.OrigExStyle);
 
-        // 2. Restore taskbar tab.
+        // 2. Restore taskbar tab and attempt to return the window to its original virtual desktop.
         TrySetTaskbarTab(hwnd, visible: true);
+        if (state.OrigDesktopId != Guid.Empty)
+        {
+            TryMoveWindowToDesktopId(hwnd, state.OrigDesktopId);
+        }
 
         nint zAfter = state.WasTopMost ? NativeMethods.HWND_TOPMOST : NativeMethods.HWND_NOTOPMOST;
         if (state.WasMaximized)
@@ -410,6 +417,64 @@ public sealed class SourceWindowKeepAlive : IDisposable
         {
             AppLog.Error($"ITaskbarList(visible={visible}) failed for hwnd=0x{hwnd:X}", ex);
         }
+    }
+
+    private static Guid TryGetWindowDesktopId(nint hwnd)
+    {
+        try
+        {
+            var vdmType = Type.GetTypeFromCLSID(ClsidVirtualDesktopManager);
+            if (vdmType is not null && Activator.CreateInstance(vdmType) is IVirtualDesktopManager vdm)
+            {
+                try
+                {
+                    if (vdm.GetWindowDesktopId(hwnd, out Guid desktopId) == 0)
+                    {
+                        return desktopId;
+                    }
+                }
+                finally
+                {
+                    Marshal.ReleaseComObject(vdm);
+                }
+            }
+        }
+        catch
+        {
+            // Ignore COM failures.
+        }
+
+        return Guid.Empty;
+    }
+
+    private static bool TryMoveWindowToDesktopId(nint hwnd, Guid desktopId)
+    {
+        if (desktopId == Guid.Empty)
+        {
+            return false;
+        }
+
+        try
+        {
+            var vdmType = Type.GetTypeFromCLSID(ClsidVirtualDesktopManager);
+            if (vdmType is not null && Activator.CreateInstance(vdmType) is IVirtualDesktopManager vdm)
+            {
+                try
+                {
+                    return vdm.MoveWindowToDesktop(hwnd, ref desktopId) == 0;
+                }
+                finally
+                {
+                    Marshal.ReleaseComObject(vdm);
+                }
+            }
+        }
+        catch
+        {
+            // Cross-process MoveWindowToDesktop may be denied by Windows security boundaries.
+        }
+
+        return false;
     }
 
     private static bool TryMoveToCurrentVirtualDesktop(nint targetHwnd, nint hostWindowHwnd)
@@ -540,6 +605,7 @@ public sealed class SourceWindowKeepAlive : IDisposable
         public nint Hwnd { get; init; }
         public nint OrigStyle { get; init; }
         public nint OrigExStyle { get; init; }
+        public Guid OrigDesktopId { get; init; }
         public NativeMethods.RECT OrigRect { get; init; }
         public NativeMethods.RECT NormalRect { get; init; }
         public bool WasMaximized { get; init; }
