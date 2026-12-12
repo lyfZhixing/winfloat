@@ -11,6 +11,10 @@ public sealed class AppSettings
 
     /// <summary>Per-application (process name) remembered KeepSourceAlive preference.</summary>
     public Dictionary<string, bool> PerAppKeepAlive { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Last saved physical top-left position of the Settings window (null = center on primary monitor).</summary>
+    public int? SettingsWindowX { get; set; }
+    public int? SettingsWindowY { get; set; }
 }
 
 /// <summary>Global hotkey bindings.</summary>

@@ -170,14 +170,32 @@ public sealed class TrayHost : IDisposable
                 onKeepAlivePreferenceChanged: enabled => _sessionManager.SetAppKeepAlivePreference(appKey, enabled));
             window.ApplyTheme(_sessionManager.Settings.Theme);
 
-            // Stagger new floating window relative to the previous active window inside primary work area.
+            // Tile new floating window into a non-overlapping slot inside the primary work area.
             var workArea = DisplayArea.Primary?.WorkArea ?? new Windows.Graphics.RectInt32(0, 0, 1920, 1080);
             int winW = Math.Clamp(selection.InitialPhysicalWidth, 240, 480);
             double aspect = Math.Max(1, selection.InitialPhysicalWidth) / (double)Math.Max(1, selection.InitialPhysicalHeight);
             int winH = (int)Math.Max(90, Math.Round(winW / aspect));
 
-            var pos = FloatingSessionManager.ComputeNextPosition(
-                _lastWindowPosition,
+            var occupied = new List<(int Left, int Top, int Right, int Bottom)>(_windows.Count);
+            foreach (var existing in _windows.Values)
+            {
+                try
+                {
+                    var p = existing.AppWindow.Position;
+                    var s = existing.AppWindow.Size;
+                    if (s.Width > 0 && s.Height > 0)
+                    {
+                        occupied.Add((p.X, p.Y, p.X + s.Width, p.Y + s.Height));
+                    }
+                }
+                catch
+                {
+                    // Ignore closing windows.
+                }
+            }
+
+            var pos = FloatingSessionManager.ComputeNextTilePosition(
+                occupied,
                 winW,
                 winH,
                 workArea.X,
@@ -368,7 +386,11 @@ public sealed class TrayHost : IDisposable
             return;
         }
 
-        _settingsWindow = new SettingsWindow(_sessionManager.Settings, ApplyUpdatedSettings, _onExit);
+        _settingsWindow = new SettingsWindow(
+            _sessionManager.Settings,
+            ApplyUpdatedSettings,
+            _onExit,
+            _sessionManager.SaveSettingsWindowPosition);
         _settingsWindow.Closed += (_, _) => _settingsWindow = null;
         _settingsWindow.Activate();
     }

@@ -1,3 +1,4 @@
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -14,23 +15,73 @@ public sealed partial class SettingsWindow : Window
     private readonly AppSettings _current;
     private readonly Action<AppSettings> _onSaved;
     private readonly Action _onRequestExitForUpdate;
+    private readonly Action<int, int> _onPositionSaved;
     private readonly GitHubUpdateService _updateService = new();
     private readonly CancellationTokenSource _cts = new();
 
     private UpdateCheckResult? _availableUpdate;
     private bool _isUpdating;
 
-    public SettingsWindow(AppSettings current, Action<AppSettings> onSaved, Action onRequestExitForUpdate)
+    public SettingsWindow(
+        AppSettings current,
+        Action<AppSettings> onSaved,
+        Action onRequestExitForUpdate,
+        Action<int, int> onPositionSaved)
     {
         _current = current;
         _onSaved = onSaved;
         _onRequestExitForUpdate = onRequestExitForUpdate;
+        _onPositionSaved = onPositionSaved;
 
         InitializeComponent();
-        AppWindow.Resize(new SizeInt32(460, 680));
+        ConfigureInitialSizeAndPosition();
         CurrentVersionText.Text = $"当前版本: v{GitHubUpdateService.GetCurrentVersion()}";
-        Closed += (_, _) => _cts.Cancel();
+        Closed += OnWindowClosed;
         LoadValues();
+    }
+
+    private void ConfigureInitialSizeAndPosition()
+    {
+        var workArea = DisplayArea.Primary?.WorkArea ?? new RectInt32(0, 0, 1920, 1080);
+        int targetW = Math.Min(540, Math.Max(460, workArea.Width - 64));
+        int targetH = Math.Min(860, Math.Max(600, workArea.Height - 48));
+        AppWindow.Resize(new SizeInt32(targetW, targetH));
+
+        int vx = NativeMethods.GetSystemMetrics(NativeMethods.SM_XVIRTUALSCREEN);
+        int vy = NativeMethods.GetSystemMetrics(NativeMethods.SM_YVIRTUALSCREEN);
+        int vw = NativeMethods.GetSystemMetrics(NativeMethods.SM_CXVIRTUALSCREEN);
+        int vh = NativeMethods.GetSystemMetrics(NativeMethods.SM_CYVIRTUALSCREEN);
+
+        if (_current.SettingsWindowX is int savedX &&
+            _current.SettingsWindowY is int savedY &&
+            savedX >= vx - targetW + 100 && savedX <= vx + vw - 100 &&
+            savedY >= vy && savedY <= vy + vh - 100)
+        {
+            AppWindow.Move(new PointInt32(savedX, savedY));
+        }
+        else
+        {
+            int centerX = workArea.X + Math.Max(0, (workArea.Width - targetW) / 2);
+            int centerY = workArea.Y + Math.Max(0, (workArea.Height - targetH) / 2);
+            AppWindow.Move(new PointInt32(centerX, centerY));
+        }
+    }
+
+    private void OnWindowClosed(object sender, WindowEventArgs args)
+    {
+        _cts.Cancel();
+        try
+        {
+            var pos = AppWindow.Position;
+            if (pos.X > -30000 && pos.Y > -30000)
+            {
+                _onPositionSaved(pos.X, pos.Y);
+            }
+        }
+        catch
+        {
+            // Ignore if AppWindow is already torn down.
+        }
     }
 
     /// <summary>Triggers an immediate GitHub Release update check (used by the tray menu).</summary>
@@ -121,7 +172,9 @@ public sealed partial class SettingsWindow : Window
                 StartSelection = selHotkey,
                 ToggleAllVisibility = togHotkey
             },
-            PerAppKeepAlive = new Dictionary<string, bool>(_current.PerAppKeepAlive, StringComparer.OrdinalIgnoreCase)
+            PerAppKeepAlive = new Dictionary<string, bool>(_current.PerAppKeepAlive, StringComparer.OrdinalIgnoreCase),
+            SettingsWindowX = AppWindow.Position.X,
+            SettingsWindowY = AppWindow.Position.Y
         };
 
         StartupHelper.SetEnabled(updated.LaunchAtStartup);
