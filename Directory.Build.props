@@ -2,6 +2,6 @@
   <PropertyGroup>
     <!-- Use bundled Microsoft.Build.Msix tasks from WindowsAppSDK NuGet so CLI builds work without Visual Studio AppxPackage tasks. -->
     <EnableMsixTooling>true</EnableMsixTooling>
-    <Version>0.1.0-alpha.6</Version>
+    <Version>0.1.0-alpha.7</Version>
   </PropertyGroup>
 </Project>

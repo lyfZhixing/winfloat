@@ -2,8 +2,9 @@
     x:Class="WinFloat.App.Views.FloatingViewWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:canvas="using:Microsoft.Graphics.Canvas.UI.Xaml">
-    <Grid
+    xmlns:canvas="using:Microsoft.Graphics.Canvas.UI.Xaml"
+    xmlns:local="using:WinFloat.App.Views">
+    <local:CursorGrid
         x:Name="RootGrid"
         Background="#14000000"
         PointerEntered="OnRootPointerEntered"
@@ -248,5 +249,5 @@
                 TextAlignment="Center"
                 Text="目标窗口以管理员权限运行，请以管理员身份重启 WinFloat 以捕获" />
         </Border>
-    </Grid>
+    </local:CursorGrid>
 </Window>

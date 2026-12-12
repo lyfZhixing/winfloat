@@ -45,6 +45,8 @@ public sealed partial class FloatingViewWindow : Window
     private bool _isPointerInside;
     private bool _isPointerDown;
     private bool _isDraggingWindow;
+    private int _activeResizeEdge;
+    private InputSystemCursorShape _currentCursorShape = InputSystemCursorShape.Arrow;
     private bool _isTemporarilyWoken;
     private NativeMethods.POINT _dragStartCursor;
     private NativeMethods.RECT _dragStartRect;
@@ -421,6 +423,11 @@ public sealed partial class FloatingViewWindow : Window
     private void OnRootPointerExited(object sender, PointerRoutedEventArgs e)
     {
         _isPointerInside = false;
+        if (!_isPointerDown)
+        {
+            UpdateCursorShape(InputSystemCursorShape.Arrow);
+        }
+
         _hoverShowTimer.Stop();
         _hoverHideTimer.Stop();
         _hoverHideTimer.Start();
@@ -439,6 +446,7 @@ public sealed partial class FloatingViewWindow : Window
         {
             _isPointerDown = true;
             _isDraggingWindow = false;
+            _activeResizeEdge = HitTestResizeEdge(cursorPt, winRect);
             _dragStartCursor = cursorPt;
             _dragStartRect = winRect;
             RootGrid.CapturePointer(e.Pointer);
@@ -447,8 +455,18 @@ public sealed partial class FloatingViewWindow : Window
 
     private void OnRootPointerMoved(object sender, PointerRoutedEventArgs e)
     {
+        if (!NativeMethods.GetCursorPos(out var currentPt))
+        {
+            return;
+        }
+
         if (!_isPointerDown)
         {
+            if (NativeMethods.GetWindowRect(_hwnd, out var curRect))
+            {
+                int hoverEdge = HitTestResizeEdge(currentPt, curRect);
+                UpdateCursorShape(GetCursorForResizeEdge(hoverEdge));
+            }
             return;
         }
 
@@ -459,13 +477,55 @@ public sealed partial class FloatingViewWindow : Window
             return;
         }
 
-        if (!NativeMethods.GetCursorPos(out var currentPt))
-        {
-            return;
-        }
-
         int dx = currentPt.X - _dragStartCursor.X;
         int dy = currentPt.Y - _dragStartCursor.Y;
+
+        if (_activeResizeEdge != 0)
+        {
+            var proposed = _dragStartRect;
+            switch (_activeResizeEdge)
+            {
+                case AspectRatioSizer.WMSZ_LEFT:
+                    proposed.Left += dx;
+                    break;
+                case AspectRatioSizer.WMSZ_RIGHT:
+                    proposed.Right += dx;
+                    break;
+                case AspectRatioSizer.WMSZ_TOP:
+                    proposed.Top += dy;
+                    break;
+                case AspectRatioSizer.WMSZ_BOTTOM:
+                    proposed.Bottom += dy;
+                    break;
+                case AspectRatioSizer.WMSZ_TOPLEFT:
+                    proposed.Left += dx;
+                    proposed.Top += dy;
+                    break;
+                case AspectRatioSizer.WMSZ_TOPRIGHT:
+                    proposed.Right += dx;
+                    proposed.Top += dy;
+                    break;
+                case AspectRatioSizer.WMSZ_BOTTOMLEFT:
+                    proposed.Left += dx;
+                    proposed.Bottom += dy;
+                    break;
+                case AspectRatioSizer.WMSZ_BOTTOMRIGHT:
+                    proposed.Right += dx;
+                    proposed.Bottom += dy;
+                    break;
+            }
+
+            var adjusted = _aspectRatioSizer.ComputeAdjustedRect(_activeResizeEdge, proposed);
+            NativeMethods.SetWindowPos(
+                _hwnd,
+                0,
+                adjusted.Left,
+                adjusted.Top,
+                Math.Max(1, adjusted.Width),
+                Math.Max(1, adjusted.Height),
+                NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+            return;
+        }
 
         if (!_isDraggingWindow && (Math.Abs(dx) >= 4 || Math.Abs(dy) >= 4))
         {
@@ -497,13 +557,54 @@ public sealed partial class FloatingViewWindow : Window
     {
         _isPointerDown = false;
         _isDraggingWindow = false;
+        _activeResizeEdge = 0;
     }
 
     private void EndWindowDrag(Pointer pointer)
     {
         _isPointerDown = false;
         _isDraggingWindow = false;
+        _activeResizeEdge = 0;
         RootGrid.ReleasePointerCapture(pointer);
+    }
+
+    private static int HitTestResizeEdge(NativeMethods.POINT pt, NativeMethods.RECT rect)
+    {
+        const int grip = 8;
+        bool left = pt.X >= rect.Left && pt.X < rect.Left + grip;
+        bool right = pt.X <= rect.Right && pt.X > rect.Right - grip;
+        bool top = pt.Y >= rect.Top && pt.Y < rect.Top + grip;
+        bool bottom = pt.Y <= rect.Bottom && pt.Y > rect.Bottom - grip;
+
+        if (top && left) return AspectRatioSizer.WMSZ_TOPLEFT;
+        if (top && right) return AspectRatioSizer.WMSZ_TOPRIGHT;
+        if (bottom && left) return AspectRatioSizer.WMSZ_BOTTOMLEFT;
+        if (bottom && right) return AspectRatioSizer.WMSZ_BOTTOMRIGHT;
+        if (left) return AspectRatioSizer.WMSZ_LEFT;
+        if (right) return AspectRatioSizer.WMSZ_RIGHT;
+        if (top) return AspectRatioSizer.WMSZ_TOP;
+        if (bottom) return AspectRatioSizer.WMSZ_BOTTOM;
+        return 0;
+    }
+
+    private static InputSystemCursorShape GetCursorForResizeEdge(int edge) => edge switch
+    {
+        AspectRatioSizer.WMSZ_LEFT or AspectRatioSizer.WMSZ_RIGHT => InputSystemCursorShape.SizeWestEast,
+        AspectRatioSizer.WMSZ_TOP or AspectRatioSizer.WMSZ_BOTTOM => InputSystemCursorShape.SizeNorthSouth,
+        AspectRatioSizer.WMSZ_TOPLEFT or AspectRatioSizer.WMSZ_BOTTOMRIGHT => InputSystemCursorShape.SizeNorthwestSoutheast,
+        AspectRatioSizer.WMSZ_TOPRIGHT or AspectRatioSizer.WMSZ_BOTTOMLEFT => InputSystemCursorShape.SizeNortheastSouthwest,
+        _ => InputSystemCursorShape.Arrow
+    };
+
+    private void UpdateCursorShape(InputSystemCursorShape shape)
+    {
+        if (_currentCursorShape == shape)
+        {
+            return;
+        }
+
+        _currentCursorShape = shape;
+        RootGrid.SetCursor(shape == InputSystemCursorShape.Arrow ? null : InputSystemCursor.Create(shape));
     }
 
     private void OnRootDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)

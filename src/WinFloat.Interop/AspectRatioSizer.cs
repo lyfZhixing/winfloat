@@ -52,10 +52,13 @@ public sealed class AspectRatioSizer
             return;
         }
 
-        int edge = (int)wParam;
         var rectPtr = (NativeMethods.RECT*)lParam;
-        NativeMethods.RECT rect = *rectPtr;
+        *rectPtr = ComputeAdjustedRect((int)wParam, *rectPtr);
+    }
 
+    /// <summary>Computes an aspect-ratio-locked rectangle for the specified WMSZ_* resize edge.</summary>
+    public NativeMethods.RECT ComputeAdjustedRect(int edge, NativeMethods.RECT rect)
+    {
         double aspect = _aspectRatio;
         int width = Math.Max(MinWidth, rect.Width);
         int height = Math.Max(MinHeight, rect.Height);
@@ -74,14 +77,26 @@ public sealed class AspectRatioSizer
         switch (edge)
         {
             case WMSZ_LEFT:
+                height = Math.Max(MinHeight, (int)Math.Round(width / aspect));
+                rect.Left = rect.Right - width;
+                rect.Bottom = rect.Top + height;
+                break;
+
             case WMSZ_RIGHT:
                 height = Math.Max(MinHeight, (int)Math.Round(width / aspect));
+                rect.Right = rect.Left + width;
                 rect.Bottom = rect.Top + height;
                 break;
 
             case WMSZ_TOP:
+                width = Math.Max(MinWidth, (int)Math.Round(height * aspect));
+                rect.Top = rect.Bottom - height;
+                rect.Right = rect.Left + width;
+                break;
+
             case WMSZ_BOTTOM:
                 width = Math.Max(MinWidth, (int)Math.Round(height * aspect));
+                rect.Bottom = rect.Top + height;
                 rect.Right = rect.Left + width;
                 break;
 
@@ -108,11 +123,8 @@ public sealed class AspectRatioSizer
                 rect.Right = rect.Left + width;
                 rect.Bottom = rect.Top + height;
                 break;
-
-            default:
-                return;
         }
 
-        *rectPtr = rect;
+        return rect;
     }
 }
