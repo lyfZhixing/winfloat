@@ -24,6 +24,7 @@
                     </MenuFlyoutItem.Icon>
                 </MenuFlyoutItem>
                 <ToggleMenuFlyoutItem x:Name="KeepAliveMenuItem" Text="后台保活（收纳源窗口）" Click="OnKeepAliveMenuClick" />
+                <ToggleMenuFlyoutItem x:Name="InteractMenuItem" Text="交互模式（转发键鼠输入）" Click="OnInteractMenuClick" />
                 <MenuFlyoutItem Text="重置为 1:1 尺寸" Click="OnResetSizeClick">
                     <MenuFlyoutItem.Icon>
                         <FontIcon Glyph="&#xE740;" />
@@ -53,6 +54,25 @@
             HorizontalAlignment="Stretch"
             VerticalAlignment="Stretch" />
 
+        <!-- Hidden IME-capable text sink used only while Interactive Mode is enabled -->
+        <TextBox
+            x:Name="InteractiveInputSink"
+            Width="2"
+            Height="2"
+            MinWidth="0"
+            MinHeight="0"
+            Padding="0"
+            BorderThickness="0"
+            HorizontalAlignment="Left"
+            VerticalAlignment="Top"
+            Opacity="0.01"
+            IsTabStop="True"
+            PreviewKeyDown="OnInteractivePreviewKeyDown"
+            TextCompositionStarted="OnInteractiveCompositionStarted"
+            TextCompositionEnded="OnInteractiveCompositionEnded"
+            LostFocus="OnInteractiveSinkLostFocus"
+            TextChanged="OnInteractiveTextChanged" />
+
         <!-- Top Fluent capsule toolbar (shown after 100ms hover, hidden after 200ms leave) -->
         <Border
             x:Name="HoverToolbar"
@@ -65,7 +85,8 @@
             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
             BorderThickness="1"
             Opacity="0"
-            IsHitTestVisible="False">
+            IsHitTestVisible="False"
+            PointerPressed="OnToolbarPointerPressed">
             <Border.OpacityTransition>
                 <ScalarTransition Duration="0:0:0.15" />
             </Border.OpacityTransition>
@@ -170,6 +191,17 @@
                         Click="OnKeepAliveClick"
                         ToolTipService.ToolTip="后台保活（收纳源窗口防遮挡/最小化/切桌面静帧）">
                         <FontIcon Glyph="&#xE945;" FontSize="11" />
+                    </ToggleButton>
+
+                    <!-- 7. Interactive mode (forward mouse/wheel/keyboard input) -->
+                    <ToggleButton
+                        x:Name="InteractButton"
+                        Width="26"
+                        Height="26"
+                        Padding="0"
+                        Click="OnInteractClick"
+                        ToolTipService.ToolTip="交互模式（转发鼠标点击、滚轮与键盘输入到源窗口）">
+                        <FontIcon Glyph="&#xE962;" FontSize="11" />
                     </ToggleButton>
 
                     <!-- 6. Close -->

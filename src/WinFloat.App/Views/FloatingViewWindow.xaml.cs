@@ -46,6 +46,11 @@ public sealed partial class FloatingViewWindow : Window
     private bool _isToolbarVisible;
     private bool _isPointerDown;
     private bool _isDraggingWindow;
+    private bool _isInteractiveMode;
+    private bool _isForwardingPointer;
+    private bool _isImeComposing;
+    private bool _suppressInputSinkTextChanged;
+    private nint _lastForwardedChildHwnd;
     private int _activeResizeEdge;
     private InputSystemCursorShape _currentCursorShape = InputSystemCursorShape.Arrow;
     private bool _isTemporarilyWoken;
@@ -367,7 +372,16 @@ public sealed partial class FloatingViewWindow : Window
 
     private void UpdateKeepAliveHintPill()
     {
-        if (_sourceKeepAlive.IsEnabled)
+        if (_isInteractiveMode)
+        {
+            KeepAliveHintText.Text = _sourceKeepAlive.IsEnabled
+                ? "🖱 交互中 · 拖顶栏移动 / 双击顶栏唤醒"
+                : (_isTemporarilyWoken ? "🖱 交互中 · 双击顶栏收回" : "🖱 交互模式 · 拖顶栏移动");
+            KeepAliveHintPill.Visibility = Visibility.Visible;
+            KeepAliveHintPill.Opacity = _isToolbarVisible ? 1.0 : 0.0;
+            KeepAliveHintPill.IsHitTestVisible = _isToolbarVisible;
+        }
+        else if (_sourceKeepAlive.IsEnabled)
         {
             KeepAliveHintText.Text = "⚡ 双击唤醒";
             KeepAliveHintPill.Visibility = Visibility.Visible;
@@ -455,7 +469,7 @@ public sealed partial class FloatingViewWindow : Window
         _hoverHideTimer.Start();
     }
 
-    private void OnRootPointerPressed(object sender, PointerRoutedEventArgs e)
+    private void OnToolbarPointerPressed(object sender, PointerRoutedEventArgs e)
     {
         if (e.Handled)
         {
@@ -466,19 +480,80 @@ public sealed partial class FloatingViewWindow : Window
             NativeMethods.GetCursorPos(out var cursorPt) &&
             NativeMethods.GetWindowRect(_hwnd, out var winRect))
         {
+            // Always allow dragging the floating window by the top toolbar (especially in Interactive Mode).
             _isPointerDown = true;
+            _isForwardingPointer = false;
             _isDraggingWindow = false;
-            _activeResizeEdge = HitTestResizeEdge(cursorPt, winRect);
+            _activeResizeEdge = 0;
             _dragStartCursor = cursorPt;
             _dragStartRect = winRect;
             RootGrid.CapturePointer(e.Pointer);
+            e.Handled = true;
         }
+    }
+
+    private void OnRootPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Handled)
+        {
+            return;
+        }
+
+        var props = e.GetCurrentPoint(RootGrid).Properties;
+        if (!props.IsLeftButtonPressed)
+        {
+            return;
+        }
+
+        if (!NativeMethods.GetCursorPos(out var cursorPt) ||
+            !NativeMethods.GetWindowRect(_hwnd, out var winRect))
+        {
+            return;
+        }
+
+        int edge = HitTestResizeEdge(cursorPt, winRect);
+
+        // In Interactive Mode, non-edge left clicks forward directly to the target window.
+        if (_isInteractiveMode && edge == 0)
+        {
+            var (nx, ny) = ComputeNormalizedPoint(e);
+            if (InputForwarder.ForwardMouseButton(_selection.TargetHwnd, _selection.CropRect, nx, ny, isDown: true, isRightButton: false, out nint childHwnd))
+            {
+                _lastForwardedChildHwnd = childHwnd;
+            }
+            _isForwardingPointer = true;
+            RootGrid.CapturePointer(e.Pointer);
+            InteractiveInputSink.Focus(FocusState.Programmatic);
+            e.Handled = true;
+            return;
+        }
+
+        _isPointerDown = true;
+        _isForwardingPointer = false;
+        _isDraggingWindow = false;
+        _activeResizeEdge = edge;
+        _dragStartCursor = cursorPt;
+        _dragStartRect = winRect;
+        RootGrid.CapturePointer(e.Pointer);
     }
 
     private void OnRootPointerMoved(object sender, PointerRoutedEventArgs e)
     {
         if (!NativeMethods.GetCursorPos(out var currentPt))
         {
+            return;
+        }
+
+        if (_isForwardingPointer)
+        {
+            var (nx, ny) = ComputeNormalizedPoint(e);
+            bool down = e.GetCurrentPoint(RootGrid).Properties.IsLeftButtonPressed;
+            InputForwarder.ForwardMouseMove(_selection.TargetHwnd, _selection.CropRect, nx, ny, leftButtonDown: down);
+            if (!down)
+            {
+                _isForwardingPointer = false;
+                RootGrid.ReleasePointerCapture(e.Pointer);
+            }
             return;
         }
 
@@ -569,6 +644,17 @@ public sealed partial class FloatingViewWindow : Window
 
     private void OnRootPointerReleased(object sender, PointerRoutedEventArgs e)
     {
+        if (_isForwardingPointer)
+        {
+            var (nx, ny) = ComputeNormalizedPoint(e);
+            InputForwarder.ForwardMouseButton(_selection.TargetHwnd, _selection.CropRect, nx, ny, isDown: false, isRightButton: false, out _);
+            _isForwardingPointer = false;
+            RootGrid.ReleasePointerCapture(e.Pointer);
+            InteractiveInputSink.Focus(FocusState.Programmatic);
+            e.Handled = true;
+            return;
+        }
+
         if (_isPointerDown)
         {
             EndWindowDrag(e.Pointer);
@@ -578,6 +664,7 @@ public sealed partial class FloatingViewWindow : Window
     private void OnRootPointerCaptureLost(object sender, PointerRoutedEventArgs e)
     {
         _isPointerDown = false;
+        _isForwardingPointer = false;
         _isDraggingWindow = false;
         _activeResizeEdge = 0;
     }
@@ -585,9 +672,18 @@ public sealed partial class FloatingViewWindow : Window
     private void EndWindowDrag(Pointer pointer)
     {
         _isPointerDown = false;
+        _isForwardingPointer = false;
         _isDraggingWindow = false;
         _activeResizeEdge = 0;
         RootGrid.ReleasePointerCapture(pointer);
+    }
+
+    private (double NormX, double NormY) ComputeNormalizedPoint(PointerRoutedEventArgs e)
+    {
+        var pt = e.GetCurrentPoint(VideoPanel).Position;
+        double w = Math.Max(1.0, VideoPanel.ActualWidth);
+        double h = Math.Max(1.0, VideoPanel.ActualHeight);
+        return (Math.Clamp(pt.X / w, 0.0, 1.0), Math.Clamp(pt.Y / h, 0.0, 1.0));
     }
 
     private static int HitTestResizeEdge(NativeMethods.POINT pt, NativeMethods.RECT rect)
@@ -631,22 +727,167 @@ public sealed partial class FloatingViewWindow : Window
 
     private void OnRootDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
+        // In Interactive Mode, double-clicking the video area belongs to the target app (not wake/re-stash).
+        if (_isInteractiveMode)
+        {
+            return;
+        }
+
         ToggleWakeOrRestash();
         e.Handled = true;
     }
 
     private void OnRootPointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
+        int delta = e.GetCurrentPoint(RootGrid).Properties.MouseWheelDelta;
         var ctrlState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
-        if (!ctrlState.HasFlag(CoreVirtualKeyStates.Down))
+        if (ctrlState.HasFlag(CoreVirtualKeyStates.Down))
+        {
+            float step = delta > 0 ? 0.05f : -0.05f;
+            ApplyContentOpacity(_options.ContentOpacity + step, showToast: true);
+            e.Handled = true;
+            return;
+        }
+
+        if (_isInteractiveMode)
+        {
+            var (nx, ny) = ComputeNormalizedPoint(e);
+            InputForwarder.ForwardMouseWheel(_selection.TargetHwnd, _selection.CropRect, nx, ny, delta);
+            e.Handled = true;
+        }
+    }
+
+    private void OnInteractClick(object sender, RoutedEventArgs e)
+    {
+        SetInteractiveMode(InteractButton.IsChecked == true);
+    }
+
+    private void OnInteractMenuClick(object sender, RoutedEventArgs e)
+    {
+        SetInteractiveMode(InteractMenuItem.IsChecked);
+    }
+
+    private void SetInteractiveMode(bool enabled)
+    {
+        _isInteractiveMode = enabled;
+        InteractButton.IsChecked = enabled;
+        InteractMenuItem.IsChecked = enabled;
+        UpdateKeepAliveHintPill();
+
+        if (enabled)
+        {
+            InteractiveInputSink.Focus(FocusState.Programmatic);
+            ShowToast("交互模式已开启 · 可点击/滚轮/输入", 1400);
+        }
+        else
+        {
+            _isImeComposing = false;
+            _suppressInputSinkTextChanged = true;
+            try
+            {
+                InteractiveInputSink.Text = string.Empty;
+            }
+            finally
+            {
+                _suppressInputSinkTextChanged = false;
+            }
+            ShowToast("已返回观察模式", 900);
+        }
+    }
+
+    private void OnInteractivePreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (!_isInteractiveMode || _isImeComposing)
         {
             return;
         }
 
-        int delta = e.GetCurrentPoint(RootGrid).Properties.MouseWheelDelta;
-        float step = delta > 0 ? 0.05f : -0.05f;
-        ApplyContentOpacity(_options.ContentOpacity + step, showToast: true);
-        e.Handled = true;
+        int vk = (int)e.Key;
+        switch (e.Key)
+        {
+            case VirtualKey.Enter:
+            case VirtualKey.Back:
+            case VirtualKey.Escape:
+            case VirtualKey.Tab:
+            case VirtualKey.Delete:
+            case VirtualKey.Left:
+            case VirtualKey.Right:
+            case VirtualKey.Up:
+            case VirtualKey.Down:
+            case VirtualKey.Home:
+            case VirtualKey.End:
+            case VirtualKey.PageUp:
+            case VirtualKey.PageDown:
+                InputForwarder.ForwardKeyDown(_selection.TargetHwnd, vk, 1, _lastForwardedChildHwnd);
+                InputForwarder.ForwardKeyUp(_selection.TargetHwnd, vk, unchecked((nint)0xC0000001), _lastForwardedChildHwnd);
+                e.Handled = true;
+                break;
+        }
+    }
+
+    private void OnInteractiveCompositionStarted(TextBox sender, TextCompositionStartedEventArgs args)
+    {
+        _isImeComposing = true;
+    }
+
+    private void OnInteractiveCompositionEnded(TextBox sender, TextCompositionEndedEventArgs args)
+    {
+        _isImeComposing = false;
+        DispatcherQueue.TryEnqueue(FlushInteractiveInputSink);
+    }
+
+    private void OnInteractiveSinkLostFocus(object sender, RoutedEventArgs e)
+    {
+        _isImeComposing = false;
+    }
+
+    private void OnInteractiveTextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!_isInteractiveMode || _suppressInputSinkTextChanged || _isImeComposing)
+        {
+            return;
+        }
+
+        DispatcherQueue.TryEnqueue(FlushInteractiveInputSink);
+    }
+
+    private void FlushInteractiveInputSink()
+    {
+        if (!_isInteractiveMode || _suppressInputSinkTextChanged)
+        {
+            return;
+        }
+
+        string text = InteractiveInputSink.Text;
+        if (string.IsNullOrEmpty(text))
+        {
+            return;
+        }
+
+        _suppressInputSinkTextChanged = true;
+        try
+        {
+            InteractiveInputSink.Text = string.Empty;
+        }
+        finally
+        {
+            _suppressInputSinkTextChanged = false;
+        }
+
+        foreach (char ch in text)
+        {
+            if (ch == ' ')
+            {
+                // Send WM_KEYDOWN/UP alongside WM_CHAR so video players (play/pause) AND text editors both respond.
+                InputForwarder.ForwardKeyDown(_selection.TargetHwnd, (int)VirtualKey.Space, 1, _lastForwardedChildHwnd);
+                InputForwarder.ForwardChar(_selection.TargetHwnd, ch, 1, _lastForwardedChildHwnd);
+                InputForwarder.ForwardKeyUp(_selection.TargetHwnd, (int)VirtualKey.Space, unchecked((nint)0xC0000001), _lastForwardedChildHwnd);
+            }
+            else
+            {
+                InputForwarder.ForwardChar(_selection.TargetHwnd, ch, 1, _lastForwardedChildHwnd);
+            }
+        }
     }
 
     private void OnFpsButtonPointerWheelChanged(object sender, PointerRoutedEventArgs e)
