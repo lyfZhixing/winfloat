@@ -104,6 +104,10 @@ public static partial class NativeMethods
     public const int WM_NCHITTEST = 0x0084;
     public const int WM_NCLBUTTONDOWN = 0x00A1;
     public const int WM_SIZING = 0x0214;
+    public const int WM_EXITSIZEMOVE = 0x0232;
+    public const uint CWP_SKIPINVISIBLE = 0x0001;
+    public const uint CWP_SKIPDISABLED = 0x0002;
+    public const uint CWP_SKIPTRANSPARENT = 0x0004;
     public const nint HTCAPTION = 2;
     public const nint HTLEFT = 10;
     public const nint HTRIGHT = 11;
@@ -523,6 +527,9 @@ public static partial class NativeMethods
         var len = GetClassName(hWnd, buffer, buffer.Length);
         return len > 0 ? new string(buffer, 0, len) : string.Empty;
     }
+
+    [LibraryImport("user32.dll")]
+    public static partial nint ChildWindowFromPointEx(nint hwndParent, POINT pt, uint uFlags);
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

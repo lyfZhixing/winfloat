@@ -287,7 +287,7 @@ public sealed partial class FloatingViewWindow : Window
         {
             int x = unchecked((short)(e.Message.LParam & 0xFFFF));
             int y = unchecked((short)((e.Message.LParam >> 16) & 0xFFFF));
-            const int resizeGrip = 6;
+            const int resizeGrip = 8;
 
             bool left = x >= rect.Left && x < rect.Left + resizeGrip;
             bool right = x <= rect.Right && x > rect.Right - resizeGrip;
@@ -317,6 +317,25 @@ public sealed partial class FloatingViewWindow : Window
             _aspectRatioSizer.Apply((nint)e.Message.WParam, e.Message.LParam);
             e.Handled = true;
             e.Result = 1;
+            return;
+        }
+
+        if (e.Message.MessageId == NativeMethods.WM_EXITSIZEMOVE)
+        {
+            _isPointerDown = false;
+            _isForwardingPointer = false;
+            _isDraggingWindow = false;
+            _activeResizeEdge = 0;
+            if (_isInteractiveMode)
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (!_isDisposed && _isInteractiveMode)
+                    {
+                        InteractiveInputSink.Focus(FocusState.Programmatic);
+                    }
+                });
+            }
         }
     }
 
@@ -525,6 +544,7 @@ public sealed partial class FloatingViewWindow : Window
         if (_isInteractiveMode && edge == 0)
         {
             var (nx, ny) = ComputeNormalizedPoint(e);
+            PositionInteractiveInputSink(e);
             if (InputForwarder.ForwardMouseButton(_selection.TargetHwnd, _selection.CropRect, nx, ny, isDown: true, isRightButton: false, out nint childHwnd))
             {
                 _lastForwardedChildHwnd = childHwnd;
@@ -681,14 +701,39 @@ public sealed partial class FloatingViewWindow : Window
         _isDraggingWindow = false;
         _activeResizeEdge = 0;
         RootGrid.ReleasePointerCapture(pointer);
+        if (_isInteractiveMode)
+        {
+            InteractiveInputSink.Focus(FocusState.Programmatic);
+        }
     }
 
     private (double NormX, double NormY) ComputeNormalizedPoint(PointerRoutedEventArgs e)
     {
+        // Prefer physical screen coordinates against GetWindowRect(_hwnd) so coordinate mapping
+        // stays 100% exact across resizes and High-DPI scaling (125%/150%/200%).
+        if (NativeMethods.GetCursorPos(out var cur) &&
+            NativeMethods.GetWindowRect(_hwnd, out var wr) &&
+            wr.Width > 0 && wr.Height > 0)
+        {
+            return (
+                Math.Clamp((cur.X - wr.Left) / (double)wr.Width, 0.0, 1.0),
+                Math.Clamp((cur.Y - wr.Top) / (double)wr.Height, 0.0, 1.0));
+        }
+
         var pt = e.GetCurrentPoint(VideoPanel).Position;
         double w = Math.Max(1.0, VideoPanel.ActualWidth);
         double h = Math.Max(1.0, VideoPanel.ActualHeight);
         return (Math.Clamp(pt.X / w, 0.0, 1.0), Math.Clamp(pt.Y / h, 0.0, 1.0));
+    }
+
+    private void PositionInteractiveInputSink(PointerRoutedEventArgs e)
+    {
+        var pt = e.GetCurrentPoint(RootGrid).Position;
+        double maxW = Math.Max(0, RootGrid.ActualWidth - InteractiveInputSink.Width);
+        double maxH = Math.Max(0, RootGrid.ActualHeight - InteractiveInputSink.Height);
+        double left = Math.Clamp(pt.X, 0, maxW);
+        double top = Math.Clamp(pt.Y, 0, maxH);
+        InteractiveInputSink.Margin = new Thickness(left, top, 0, 0);
     }
 
     private static int HitTestResizeEdge(NativeMethods.POINT pt, NativeMethods.RECT rect)

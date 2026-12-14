@@ -225,9 +225,9 @@ public static class InputForwarder
 
     private static nint ResolveMouseTargetHwnd(nint rootHwnd, NativeMethods.POINT screenPt)
     {
-        nint chromeRender = 0;
-        nint deepestHit = 0;
-
+        // First check for well-known hosted render/editor HWNDs (Chromium/Electron, Windows 11 Notepad RichEditD2DPT)
+        // that may sit beneath wrapper/XAML sibling HWNDs in Z-order.
+        nint preferredHost = 0;
         NativeMethods.EnumChildWindows(rootHwnd, (child, _) =>
         {
             if (!NativeMethods.IsWindowVisible(child))
@@ -236,24 +236,45 @@ public static class InputForwarder
             }
 
             string cls = NativeMethods.GetWindowClassName(child);
-            if (string.Equals(cls, "Chrome_RenderWidgetHostHWND", StringComparison.OrdinalIgnoreCase))
-            {
-                chromeRender = child;
-                return false;
-            }
-
-            if (NativeMethods.GetWindowRect(child, out var r) &&
+            if ((string.Equals(cls, "Chrome_RenderWidgetHostHWND", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(cls, "RichEditD2DPT", StringComparison.OrdinalIgnoreCase)) &&
+                NativeMethods.GetWindowRect(child, out var r) &&
                 screenPt.X >= r.Left && screenPt.X < r.Right &&
                 screenPt.Y >= r.Top && screenPt.Y < r.Bottom)
             {
-                deepestHit = child;
+                preferredHost = child;
+                return false;
             }
 
             return true;
         }, 0);
 
-        if (chromeRender != 0) return chromeRender;
-        return deepestHit != 0 ? deepestHit : rootHwnd;
+        if (preferredHost != 0)
+        {
+            return preferredHost;
+        }
+
+        // Otherwise walk down the child hierarchy using Windows' native Z-order hit-test (ChildWindowFromPointEx).
+        nint current = rootHwnd;
+        const uint flags = NativeMethods.CWP_SKIPINVISIBLE | NativeMethods.CWP_SKIPDISABLED | NativeMethods.CWP_SKIPTRANSPARENT;
+        for (int depth = 0; depth < 16; depth++)
+        {
+            var pt = screenPt;
+            if (!NativeMethods.ScreenToClient(current, ref pt))
+            {
+                break;
+            }
+
+            nint next = NativeMethods.ChildWindowFromPointEx(current, pt, flags);
+            if (next == 0 || next == current)
+            {
+                break;
+            }
+
+            current = next;
+        }
+
+        return current;
     }
 
     private static nint ResolveKeyboardTargetHwnd(nint rootHwnd, nint preferredChildHwnd)

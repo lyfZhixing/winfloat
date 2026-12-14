@@ -49,20 +49,12 @@
             </MenuFlyout>
         </Grid.ContextFlyout>
 
-        <canvas:CanvasSwapChainPanel
-            x:Name="VideoPanel"
-            HorizontalAlignment="Stretch"
-            VerticalAlignment="Stretch" />
-
-        <!-- Hidden IME-capable text sink used only while Interactive Mode is enabled -->
+        <!-- Hidden IME-capable text sink behind VideoPanel with real single-line height so Windows IME
+             candidate windows anchor right at the user's click position inside the floating view. -->
         <TextBox
             x:Name="InteractiveInputSink"
-            Width="2"
-            Height="2"
-            MinWidth="0"
-            MinHeight="0"
-            Padding="0"
-            BorderThickness="0"
+            Width="120"
+            Height="32"
             HorizontalAlignment="Left"
             VerticalAlignment="Top"
             Opacity="0.01"
@@ -72,6 +64,14 @@
             TextCompositionEnded="OnInteractiveCompositionEnded"
             LostFocus="OnInteractiveSinkLostFocus"
             TextChanged="OnInteractiveTextChanged" />
+
+        <canvas:CanvasSwapChainPanel
+            x:Name="VideoPanel"
+            HorizontalAlignment="Stretch"
+            VerticalAlignment="Stretch" />
+
+        <!-- Transparent pointer shield so clicks always route to RootGrid instead of InteractiveInputSink -->
+        <Border Background="#01000000" />
 
         <!-- Top Fluent capsule toolbar (shown after 100ms hover, hidden after 200ms leave) -->
         <Border
