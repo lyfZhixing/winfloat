@@ -65,11 +65,14 @@ jobs:
             解压 `${{ env.ZIP_NAME }}` 后直接双击运行 `WinFloat.App.exe`（无需安装 .NET 或 Windows App Runtime，仅需 Windows 10 19041+ / Windows 11 x64）。
 
       - name: Sync repository and Release to Gitee
-        if: ${{ secrets.GITEE_TOKEN != '' }}
         shell: pwsh
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:GITEE_TOKEN)) {
+            Write-Host "GITEE_TOKEN secret is not configured; skipping Gitee sync."
+            exit 0
+          }
           $tag = "${{ github.ref_name }}"
           $owner = "lyfZhixing"
           $repo = "winfloat"
