@@ -20,6 +20,8 @@ public sealed class Win2DSwapChainRenderer : IDisposable
     private readonly CanvasDevice? _dedicatedDevice;
 
     private CanvasSwapChain? _swapChain;
+    private CanvasRenderTarget? _lastFrame;
+    private SizeInt32 _lastFrameSize;
     private float _panelWidth;
     private float _panelHeight;
     private float _dpi = DefaultDpi;
@@ -97,26 +99,8 @@ public sealed class Win2DSwapChainRenderer : IDisposable
 
             try
             {
-                var crop = _cropRect;
-                double srcX = crop.X * contentSize.Width;
-                double srcY = crop.Y * contentSize.Height;
-                double srcW = Math.Max(1.0, crop.Width * contentSize.Width);
-                double srcH = Math.Max(1.0, crop.Height * contentSize.Height);
-
-                var srcRect = new Rect(srcX, srcY, srcW, srcH);
-                var dstRect = new Rect(0, 0, _panelWidth, _panelHeight);
-                float opacity = Volatile.Read(ref _contentOpacity);
-
-                using (var ds = _swapChain.CreateDrawingSession(Colors.Transparent))
-                {
-                    ds.DrawImage(bitmap, dstRect, srcRect, opacity, CanvasImageInterpolation.HighQualityCubic);
-                }
-
-                _swapChain.Present(0);
-                if (Interlocked.CompareExchange(ref _loggedFirstRender, 1, 0) == 0)
-                {
-                    WinFloat.Core.Services.AppLog.Info($"Renderer first frame presented dst={_panelWidth}x{_panelHeight}, src={srcRect.X:F0},{srcRect.Y:F0},{srcRect.Width:F0}x{srcRect.Height:F0}");
-                }
+                CacheLastFrameLocked(bitmap, contentSize);
+                DrawAndPresentLocked(bitmap, contentSize);
             }
             catch (Exception ex)
             {
@@ -159,12 +143,26 @@ public sealed class Win2DSwapChainRenderer : IDisposable
                     CreateSwapChainLocked();
                 }
             }
+
+            // Immediately re-present the cached last frame so resizing static windows never shows black or clipped regions.
+            if (_swapChain is not null && _lastFrame is not null && _lastFrameSize.Width > 0 && _lastFrameSize.Height > 0)
+            {
+                try
+                {
+                    DrawAndPresentLocked(_lastFrame, _lastFrameSize);
+                }
+                catch
+                {
+                    // Ignore transient redraw error during rapid resize.
+                }
+            }
         }
     }
 
     public void Dispose()
     {
         CanvasSwapChain? swapChain;
+        CanvasRenderTarget? lastFrame;
         lock (_sync)
         {
             if (_isDisposed)
@@ -175,6 +173,8 @@ public sealed class Win2DSwapChainRenderer : IDisposable
             _isDisposed = true;
             swapChain = _swapChain;
             _swapChain = null;
+            lastFrame = _lastFrame;
+            _lastFrame = null;
         }
 
         _panel.SizeChanged -= OnPanelSizeChanged;
@@ -184,7 +184,52 @@ public sealed class Win2DSwapChainRenderer : IDisposable
             SharedGraphicsDevice.Instance.DeviceRecreated -= OnDeviceRecreated;
         }
 
+        lastFrame?.Dispose();
         swapChain?.Dispose();
+    }
+
+    private void CacheLastFrameLocked(CanvasBitmap bitmap, SizeInt32 contentSize)
+    {
+        var activeDevice = _dedicatedDevice ?? SharedGraphicsDevice.Instance.Device;
+        if (_lastFrame is null || _lastFrameSize.Width != contentSize.Width || _lastFrameSize.Height != contentSize.Height)
+        {
+            _lastFrame?.Dispose();
+            _lastFrame = new CanvasRenderTarget(activeDevice, contentSize.Width, contentSize.Height, DefaultDpi);
+            _lastFrameSize = contentSize;
+        }
+
+        using var ds = _lastFrame.CreateDrawingSession();
+        ds.Clear(Colors.Transparent);
+        ds.DrawImage(bitmap);
+    }
+
+    private void DrawAndPresentLocked(ICanvasImage image, SizeInt32 contentSize)
+    {
+        if (_swapChain is null || _panelWidth <= 0 || _panelHeight <= 0)
+        {
+            return;
+        }
+
+        var crop = _cropRect;
+        double srcX = crop.X * contentSize.Width;
+        double srcY = crop.Y * contentSize.Height;
+        double srcW = Math.Max(1.0, crop.Width * contentSize.Width);
+        double srcH = Math.Max(1.0, crop.Height * contentSize.Height);
+
+        var srcRect = new Rect(srcX, srcY, srcW, srcH);
+        var dstRect = new Rect(0, 0, _panelWidth, _panelHeight);
+        float opacity = Volatile.Read(ref _contentOpacity);
+
+        using (var ds = _swapChain.CreateDrawingSession(Colors.Transparent))
+        {
+            ds.DrawImage(image, dstRect, srcRect, opacity, CanvasImageInterpolation.HighQualityCubic);
+        }
+
+        _swapChain.Present(0);
+        if (Interlocked.CompareExchange(ref _loggedFirstRender, 1, 0) == 0)
+        {
+            WinFloat.Core.Services.AppLog.Info($"Renderer first frame presented dst={_panelWidth}x{_panelHeight}, src={srcRect.X:F0},{srcRect.Y:F0},{srcRect.Width:F0}x{srcRect.Height:F0}");
+        }
     }
 
     private void OnPanelSizeChanged(object sender, Microsoft.UI.Xaml.SizeChangedEventArgs e)

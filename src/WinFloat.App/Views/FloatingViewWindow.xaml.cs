@@ -274,6 +274,14 @@ public sealed partial class FloatingViewWindow : Window
             return;
         }
 
+        if (e.Message.MessageId == NativeMethods.WM_NCPAINT)
+        {
+            // Prevent Win32 DefWindowProc from painting a classic tool-window titlebar/frame during resize.
+            e.Handled = true;
+            e.Result = 0;
+            return;
+        }
+
         if (e.Message.MessageId == NativeMethods.WM_NCHITTEST &&
             NativeMethods.GetWindowRect(_hwnd, out var rect))
         {
@@ -613,14 +621,11 @@ public sealed partial class FloatingViewWindow : Window
             }
 
             var adjusted = _aspectRatioSizer.ComputeAdjustedRect(_activeResizeEdge, proposed);
-            NativeMethods.SetWindowPos(
-                _hwnd,
-                0,
+            AppWindow.MoveAndResize(new RectInt32(
                 adjusted.Left,
                 adjusted.Top,
                 Math.Max(1, adjusted.Width),
-                Math.Max(1, adjusted.Height),
-                NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+                Math.Max(1, adjusted.Height)));
             return;
         }
 
@@ -802,6 +807,23 @@ public sealed partial class FloatingViewWindow : Window
             return;
         }
 
+        var ctrlState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
+        if (ctrlState.HasFlag(CoreVirtualKeyStates.Down))
+        {
+            switch (e.Key)
+            {
+                case VirtualKey.C:
+                case VirtualKey.V:
+                case VirtualKey.X:
+                case VirtualKey.A:
+                case VirtualKey.Z:
+                case VirtualKey.Y:
+                    InputForwarder.ForwardCtrlShortcut(_selection.TargetHwnd, (int)e.Key, _lastForwardedChildHwnd);
+                    e.Handled = true;
+                    return;
+            }
+        }
+
         int vk = (int)e.Key;
         switch (e.Key)
         {
@@ -843,9 +865,37 @@ public sealed partial class FloatingViewWindow : Window
 
     private void OnInteractiveTextChanged(object sender, TextChangedEventArgs e)
     {
-        if (!_isInteractiveMode || _suppressInputSinkTextChanged || _isImeComposing)
+        if (!_isInteractiveMode || _suppressInputSinkTextChanged)
         {
             return;
+        }
+
+        string text = InteractiveInputSink.Text;
+        if (string.IsNullOrEmpty(text))
+        {
+            return;
+        }
+
+        // While Chinese/CJK IME is composing, text contains only ASCII pinyin/pre-edit letters.
+        // Once non-ASCII (e.g. Chinese characters) appears, the IME has committed even if TextCompositionEnded lags.
+        if (_isImeComposing)
+        {
+            bool hasNonAscii = false;
+            foreach (char ch in text)
+            {
+                if (ch > 0x7F)
+                {
+                    hasNonAscii = true;
+                    break;
+                }
+            }
+
+            if (!hasNonAscii)
+            {
+                return;
+            }
+
+            _isImeComposing = false;
         }
 
         DispatcherQueue.TryEnqueue(FlushInteractiveInputSink);

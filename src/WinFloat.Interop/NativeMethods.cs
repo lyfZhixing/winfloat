@@ -22,12 +22,21 @@ public static partial class NativeMethods
     public const nint HWND_MESSAGE = -3;
 
     public const int WM_DESTROY = 0x0002;
+    public const int WM_ACTIVATE = 0x0006;
+    public const int WM_SETFOCUS = 0x0007;
     public const int WM_PAINT = 0x000F;
     public const int WM_CLOSE = 0x0010;
     public const int WM_QUIT = 0x0012;
+    public const int WM_NCPAINT = 0x0085;
     public const int WM_KEYDOWN = 0x0100;
     public const int WM_KEYUP = 0x0101;
     public const int WM_CHAR = 0x0102;
+    public const int WM_IME_CHAR = 0x0286;
+    public const int WM_CUT = 0x0300;
+    public const int WM_COPY = 0x0301;
+    public const int WM_PASTE = 0x0302;
+    public const int WM_UNDO = 0x0304;
+    public const int EM_SETSEL = 0x00B1;
     public const int WM_HOTKEY = 0x0312;
     public const int WM_MOUSEMOVE = 0x0200;
     public const int WM_LBUTTONDOWN = 0x0201;
@@ -37,11 +46,13 @@ public static partial class NativeMethods
     public const int WM_MOUSEWHEEL = 0x020A;
     public const int WM_SETCURSOR = 0x0020;
 
+    public const nint WA_ACTIVE = 1;
     public const nint MK_LBUTTON = 0x0001;
     public const nint MK_RBUTTON = 0x0002;
 
     public const int VK_RETURN = 0x0D;
     public const int VK_SHIFT = 0x10;
+    public const int VK_CONTROL = 0x11;
     public const int VK_ESCAPE = 0x1B;
     public const int VK_LEFT = 0x25;
     public const int VK_UP = 0x26;
@@ -512,6 +523,16 @@ public static partial class NativeMethods
         var len = GetClassName(hWnd, buffer, buffer.Length);
         return len > 0 ? new string(buffer, 0, len) : string.Empty;
     }
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool AttachThreadInput(uint idAttach, uint idAttachTo, [MarshalAs(UnmanagedType.Bool)] bool fAttach);
+
+    [LibraryImport("kernel32.dll")]
+    public static partial uint GetCurrentThreadId();
+
+    [LibraryImport("user32.dll", EntryPoint = "MapVirtualKeyW")]
+    public static partial uint MapVirtualKeyW(uint uCode, uint uMapType);
 
     [LibraryImport("dwmapi.dll")]
     public static partial int DwmSetWindowAttribute(
