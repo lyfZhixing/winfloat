@@ -18,9 +18,11 @@ public static partial class NativeMethods
     public const uint WS_POPUP = 0x80000000;
     public const uint CS_VREDRAW = 0x0001;
     public const uint CS_HREDRAW = 0x0002;
+    public const uint CS_DBLCLKS = 0x0008;
     public const nint HWND_MESSAGE = -3;
 
     public const int WM_DESTROY = 0x0002;
+    public const int WM_PAINT = 0x000F;
     public const int WM_CLOSE = 0x0010;
     public const int WM_QUIT = 0x0012;
     public const int WM_KEYDOWN = 0x0100;
@@ -31,8 +33,27 @@ public static partial class NativeMethods
     public const int WM_RBUTTONUP = 0x0205;
     public const int WM_SETCURSOR = 0x0020;
 
+    public const int VK_RETURN = 0x0D;
+    public const int VK_SHIFT = 0x10;
     public const int VK_ESCAPE = 0x1B;
+    public const int VK_LEFT = 0x25;
+    public const int VK_UP = 0x26;
+    public const int VK_RIGHT = 0x27;
+    public const int VK_DOWN = 0x28;
+
+    public const int IDC_ARROW = 32512;
     public const int IDC_CROSS = 32515;
+    public const int IDC_SIZENWSE = 32642;
+    public const int IDC_SIZENESW = 32643;
+    public const int IDC_SIZEWE = 32644;
+    public const int IDC_SIZENS = 32645;
+    public const int IDC_SIZEALL = 32646;
+    public const int IDC_HAND = 32649;
+
+    public const int TRANSPARENT = 1;
+    public const uint DT_CENTER = 0x00000001;
+    public const uint DT_VCENTER = 0x00000004;
+    public const uint DT_SINGLELINE = 0x00000020;
 
     public const uint MOD_ALT = 0x0001;
     public const uint MOD_CONTROL = 0x0002;
@@ -268,6 +289,49 @@ public static partial class NativeMethods
 
     [LibraryImport("user32.dll")]
     public static partial nint SetCursor(nint hCursor);
+
+    [LibraryImport("user32.dll")]
+    public static partial short GetAsyncKeyState(int vKey);
+
+    [LibraryImport("gdi32.dll")]
+    public static partial int SetBkMode(nint hdc, int mode);
+
+    [LibraryImport("gdi32.dll")]
+    public static partial uint SetTextColor(nint hdc, uint color);
+
+    [DllImport("user32.dll")]
+    public static extern nint BeginPaint(nint hWnd, out PAINTSTRUCT lpPaint);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool EndPaint(nint hWnd, ref PAINTSTRUCT lpPaint);
+
+    [DllImport("user32.dll")]
+    public static extern int FillRect(nint hDC, ref RECT lprc, nint hbr);
+
+    [DllImport("user32.dll")]
+    public static extern int FrameRect(nint hDC, ref RECT lprc, nint hbr);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int DrawTextW(nint hdc, string lpchText, int cchText, ref RECT lprc, uint format);
+
+    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+    public static extern nint CreateFontW(
+        int cHeight, int cWidth, int cEscapement, int cOrientation, int cWeight,
+        uint bItalic, uint bUnderline, uint bStrikeOut, uint iCharSet,
+        uint iOutPrecision, uint iClipPrecision, uint iQuality, uint iPitchAndFamily,
+        string pszFaceName);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PAINTSTRUCT
+    {
+        public nint hdc;
+        [MarshalAs(UnmanagedType.Bool)] public bool fErase;
+        public RECT rcPaint;
+        [MarshalAs(UnmanagedType.Bool)] public bool fRestore;
+        [MarshalAs(UnmanagedType.Bool)] public bool fIncUpdate;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)] public byte[] rgbReserved;
+    }
 
     [LibraryImport("user32.dll")]
     public static partial nint SetCapture(nint hWnd);
