@@ -43,6 +43,7 @@ public sealed partial class FloatingViewWindow : Window
 
     private int _openFlyoutCount;
     private bool _isPointerInside;
+    private bool _isToolbarVisible;
     private bool _isPointerDown;
     private bool _isDraggingWindow;
     private int _activeResizeEdge;
@@ -331,6 +332,7 @@ public sealed partial class FloatingViewWindow : Window
         if (state == SourceState.AccessDenied)
         {
             StatusBadge.Visibility = Visibility.Collapsed;
+            KeepAliveHintPill.Visibility = Visibility.Collapsed;
             AccessDeniedOverlay.Visibility = Visibility.Visible;
             return;
         }
@@ -339,6 +341,7 @@ public sealed partial class FloatingViewWindow : Window
         {
             StatusBadgeText.Text = "PAUSED";
             StatusBadge.Visibility = Visibility.Visible;
+            KeepAliveHintPill.Visibility = Visibility.Collapsed;
             return;
         }
 
@@ -347,35 +350,54 @@ public sealed partial class FloatingViewWindow : Window
             case SourceState.Minimized:
                 StatusBadgeText.Text = "源已最小化 · 点击恢复";
                 StatusBadge.Visibility = Visibility.Visible;
+                KeepAliveHintPill.Visibility = Visibility.Collapsed;
                 break;
             case SourceState.Closed:
                 StatusBadgeText.Text = "源窗口已关闭";
                 StatusBadgeCloseButton.Visibility = Visibility.Visible;
                 StatusBadge.Visibility = Visibility.Visible;
+                KeepAliveHintPill.Visibility = Visibility.Collapsed;
                 break;
             default:
-                if (_sourceKeepAlive.IsEnabled)
-                {
-                    StatusBadgeText.Text = "后台保活 · 双击画面唤醒";
-                    StatusBadge.Visibility = Visibility.Visible;
-                }
-                else if (_isTemporarilyWoken)
-                {
-                    StatusBadgeText.Text = "已临时唤醒 · 双击收回后台";
-                    StatusBadge.Visibility = Visibility.Visible;
-                }
-                else
-                {
-                    StatusBadge.Visibility = Visibility.Collapsed;
-                }
+                StatusBadge.Visibility = Visibility.Collapsed;
+                UpdateKeepAliveHintPill();
                 break;
+        }
+    }
+
+    private void UpdateKeepAliveHintPill()
+    {
+        if (_sourceKeepAlive.IsEnabled)
+        {
+            KeepAliveHintText.Text = "⚡ 双击唤醒";
+            KeepAliveHintPill.Visibility = Visibility.Visible;
+            KeepAliveHintPill.Opacity = _isToolbarVisible ? 1.0 : 0.0;
+            KeepAliveHintPill.IsHitTestVisible = _isToolbarVisible;
+        }
+        else if (_isTemporarilyWoken)
+        {
+            KeepAliveHintText.Text = "↩ 双击收回";
+            KeepAliveHintPill.Visibility = Visibility.Visible;
+            KeepAliveHintPill.Opacity = _isToolbarVisible ? 1.0 : 0.0;
+            KeepAliveHintPill.IsHitTestVisible = _isToolbarVisible;
+        }
+        else
+        {
+            KeepAliveHintPill.Opacity = 0.0;
+            KeepAliveHintPill.IsHitTestVisible = false;
+            KeepAliveHintPill.Visibility = Visibility.Collapsed;
         }
     }
 
     private void SetToolbarVisible(bool visible)
     {
+        _isToolbarVisible = visible;
         HoverToolbar.Opacity = visible ? 1.0 : 0.0;
         HoverToolbar.IsHitTestVisible = visible;
+        if (StatusBadge.Visibility != Visibility.Visible)
+        {
+            UpdateKeepAliveHintPill();
+        }
     }
 
     private void UpdatePauseVisual()

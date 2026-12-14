@@ -205,7 +205,7 @@ public sealed partial class SettingsWindow : Window
         InstallUpdateButton.Visibility = Visibility.Collapsed;
         UpdateProgressBar.Visibility = Visibility.Visible;
         UpdateProgressBar.IsIndeterminate = true;
-        UpdateStatusText.Text = "正在从 GitHub Releases 检查最新版本...";
+        UpdateStatusText.Text = "正在从 Gitee / GitHub 检查最新版本...";
         UpdateStatusText.Visibility = Visibility.Visible;
 
         try
@@ -224,13 +224,13 @@ public sealed partial class SettingsWindow : Window
             {
                 _availableUpdate = result;
                 double sizeMb = result.AssetSizeBytes > 0 ? result.AssetSizeBytes / (1024.0 * 1024.0) : 0;
-                string sizeHint = sizeMb > 0 ? $"（{sizeMb:F1} MB）" : string.Empty;
+                string sizeHint = sizeMb > 0 ? $"（{sizeMb:F1} MB · {result.SourceName}）" : $"（{result.SourceName}）";
                 UpdateStatusText.Text = $"发现新版本 v{result.LatestVersion}{sizeHint}，点击右侧按钮下载并替换安装。";
                 InstallUpdateButton.Visibility = Visibility.Visible;
             }
             else
             {
-                UpdateStatusText.Text = $"当前已是最新版本 (v{result.CurrentVersion})。";
+                UpdateStatusText.Text = $"当前已是最新版本 (v{result.CurrentVersion} · 已通过 {result.SourceName} 验证)。";
             }
         }
         catch (OperationCanceledException)

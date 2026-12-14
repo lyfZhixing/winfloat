@@ -7,7 +7,7 @@ using System.Text.Json;
 
 namespace WinFloat.Core.Services;
 
-/// <summary>Result of checking GitHub Releases for a newer WinFloat package.</summary>
+/// <summary>Result of checking Gitee / GitHub Releases for a newer WinFloat package.</summary>
 public sealed record UpdateCheckResult(
     bool Succeeded,
     bool HasUpdate,
@@ -16,17 +16,20 @@ public sealed record UpdateCheckResult(
     string TagName,
     string? AssetName,
     string? DownloadUrl,
+    string? FallbackDownloadUrl,
     long AssetSizeBytes,
+    string SourceName,
     string? ReleasePageUrl,
     string? ErrorMessage = null);
 
 /// <summary>
-/// Checks GitHub Releases (including Alpha/Beta prereleases), downloads the latest standalone zip,
-/// and applies an in-place replacement + restart via a detached PowerShell updater script.
+/// Checks Gitee (fast China mirror) and GitHub Releases (including Alpha/Beta prereleases) with automatic failover,
+/// downloads the latest standalone zip, and applies an in-place replacement + restart via a detached PowerShell script.
 /// </summary>
 public sealed class GitHubUpdateService
 {
-    private const string ReleasesApiUrl = "https://api.github.com/repos/lyfZhixing/winfloat/releases?per_page=10";
+    private const string GiteeReleasesApiUrl = "https://gitee.com/api/v5/repos/lyfZhixing/winfloat/releases?per_page=10&direction=desc";
+    private const string GitHubReleasesApiUrl = "https://api.github.com/repos/lyfZhixing/winfloat/releases?per_page=10";
 
     private static readonly HttpClient Http = CreateHttpClient();
 
@@ -34,11 +37,11 @@ public sealed class GitHubUpdateService
     {
         var client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("WinFloat", "1.0"));
-        client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+        client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         return client;
     }
 
-    /// <summary>Returns the current semantic version string (e.g. "0.1.0-alpha.3").</summary>
+    /// <summary>Returns the current semantic version string (e.g. "0.1.0-alpha.8").</summary>
     public static string GetCurrentVersion()
     {
         var entry = Assembly.GetEntryAssembly() ?? typeof(GitHubUpdateService).Assembly;
@@ -53,96 +56,72 @@ public sealed class GitHubUpdateService
         return v is not null ? $"{v.Major}.{v.Minor}.{v.Build}" : "0.1.0-alpha.1";
     }
 
+    /// <summary>
+    /// Queries Gitee and GitHub concurrently: picks the newest version available, prefers Gitee for fast download
+    /// when both have the same version, and automatically falls back to the other mirror if one fails.
+    /// </summary>
     public async Task<UpdateCheckResult> CheckForUpdateAsync(CancellationToken ct = default)
     {
         string current = GetCurrentVersion();
-        try
+
+        var giteeTask = TryQueryProviderAsync("Gitee 加速源", GiteeReleasesApiUrl, ct);
+        var githubTask = TryQueryProviderAsync("GitHub", GitHubReleasesApiUrl, ct);
+
+        await Task.WhenAll(giteeTask, githubTask);
+
+        var (giteeRel, giteeErr) = await giteeTask;
+        var (githubRel, githubErr) = await githubTask;
+
+        ReleaseCandidate? primary = null;
+        ReleaseCandidate? fallback = null;
+
+        if (giteeRel is not null && githubRel is not null)
         {
-            using var response = await Http.GetAsync(ReleasesApiUrl, ct);
-            if (!response.IsSuccessStatusCode)
+            int cmp = CompareSemVer(giteeRel.Version, githubRel.Version);
+            if (cmp >= 0)
             {
-                string msg = (int)response.StatusCode == 403
-                    ? "GitHub API 请求频率受限，请稍后再试。"
-                    : $"检查更新失败 (HTTP {(int)response.StatusCode})。";
-                AppLog.Error($"CheckForUpdateAsync HTTP {(int)response.StatusCode}");
-                return new UpdateCheckResult(false, false, current, current, string.Empty, null, null, 0, null, msg);
+                // Gitee is up-to-date (or newer): prefer Gitee for speed, keep GitHub as download fallback if same tag.
+                primary = giteeRel;
+                fallback = cmp == 0 ? githubRel : null;
             }
-
-            await using var stream = await response.Content.ReadAsStreamAsync(ct);
-            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
-            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            else
             {
-                return new UpdateCheckResult(false, false, current, current, string.Empty, null, null, 0, null, "无法解析 GitHub Release 数据。");
+                // GitHub has a newer release not yet synced to Gitee.
+                primary = githubRel;
+                fallback = null;
             }
-
-            foreach (var rel in doc.RootElement.EnumerateArray())
-            {
-                if (rel.TryGetProperty("draft", out var draftProp) && draftProp.GetBoolean())
-                {
-                    continue;
-                }
-
-                string tag = rel.TryGetProperty("tag_name", out var tagProp) ? (tagProp.GetString() ?? string.Empty) : string.Empty;
-                if (string.IsNullOrWhiteSpace(tag))
-                {
-                    continue;
-                }
-
-                string latestVersion = tag.TrimStart('v', 'V');
-                string? htmlUrl = rel.TryGetProperty("html_url", out var htmlProp) ? htmlProp.GetString() : null;
-
-                string? bestName = null;
-                string? bestUrl = null;
-                long bestSize = 0;
-
-                if (rel.TryGetProperty("assets", out var assetsProp) && assetsProp.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var asset in assetsProp.EnumerateArray())
-                    {
-                        string name = asset.TryGetProperty("name", out var nProp) ? (nProp.GetString() ?? string.Empty) : string.Empty;
-                        string url = asset.TryGetProperty("browser_download_url", out var uProp) ? (uProp.GetString() ?? string.Empty) : string.Empty;
-                        long size = asset.TryGetProperty("size", out var sProp) ? sProp.GetInt64() : 0;
-
-                        if (!name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(url))
-                        {
-                            continue;
-                        }
-
-                        // Prefer standalone zip over framework-dependent zip.
-                        if (bestUrl is null || name.Contains("standalone", StringComparison.OrdinalIgnoreCase))
-                        {
-                            bestName = name;
-                            bestUrl = url;
-                            bestSize = size;
-                            if (name.Contains("standalone", StringComparison.OrdinalIgnoreCase))
-                            {
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                if (bestUrl is null)
-                {
-                    continue;
-                }
-
-                bool hasUpdate = CompareSemVer(latestVersion, current) > 0;
-                AppLog.Info($"Update check: current={current}, latest={latestVersion}, hasUpdate={hasUpdate}, asset={bestName}");
-                return new UpdateCheckResult(true, hasUpdate, current, latestVersion, tag, bestName, bestUrl, bestSize, htmlUrl);
-            }
-
-            return new UpdateCheckResult(true, false, current, current, string.Empty, null, null, 0, null);
         }
-        catch (OperationCanceledException)
+        else if (giteeRel is not null)
         {
-            throw;
+            primary = giteeRel;
         }
-        catch (Exception ex)
+        else if (githubRel is not null)
         {
-            AppLog.Error("CheckForUpdateAsync failed", ex);
-            return new UpdateCheckResult(false, false, current, current, string.Empty, null, null, 0, null, $"网络错误：{ex.Message}");
+            primary = githubRel;
         }
+
+        if (primary is null)
+        {
+            string combinedErr = $"无法连接更新服务器（Gitee: {giteeErr ?? "无可用包"}；GitHub: {githubErr ?? "无可用包"}）。";
+            AppLog.Error($"CheckForUpdateAsync failed: {combinedErr}");
+            return new UpdateCheckResult(false, false, current, current, string.Empty, null, null, null, 0, string.Empty, null, combinedErr);
+        }
+
+        bool hasUpdate = CompareSemVer(primary.Version, current) > 0;
+        AppLog.Info($"Update check: current={current}, latest={primary.Version} ({primary.SourceName}), hasUpdate={hasUpdate}, asset={primary.AssetName}");
+
+        return new UpdateCheckResult(
+            Succeeded: true,
+            HasUpdate: hasUpdate,
+            CurrentVersion: current,
+            LatestVersion: primary.Version,
+            TagName: primary.TagName,
+            AssetName: primary.AssetName,
+            DownloadUrl: primary.DownloadUrl,
+            FallbackDownloadUrl: fallback?.DownloadUrl,
+            AssetSizeBytes: primary.AssetSizeBytes,
+            SourceName: primary.SourceName,
+            ReleasePageUrl: primary.ReleasePageUrl);
     }
 
     public async Task DownloadAndInstallAsync(
@@ -168,27 +147,15 @@ public sealed class GitHubUpdateService
 
         Directory.CreateDirectory(stageDir);
 
-        AppLog.Info($"Downloading update from {update.DownloadUrl} -> {zipPath}");
-        using (var response = await Http.GetAsync(update.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct))
+        try
         {
-            response.EnsureSuccessStatusCode();
-            long? totalBytes = response.Content.Headers.ContentLength ?? (update.AssetSizeBytes > 0 ? update.AssetSizeBytes : null);
-
-            await using var src = await response.Content.ReadAsStreamAsync(ct);
-            await using var dst = File.Create(zipPath);
-
-            var buffer = new byte[81920];
-            long readTotal = 0;
-            int bytesRead;
-            while ((bytesRead = await src.ReadAsync(buffer, ct)) > 0)
-            {
-                await dst.WriteAsync(buffer.AsMemory(0, bytesRead), ct);
-                readTotal += bytesRead;
-                if (totalBytes is > 0)
-                {
-                    progress?.Report(Math.Clamp((double)readTotal / totalBytes.Value, 0.0, 0.95));
-                }
-            }
+            await DownloadFileAsync(update.DownloadUrl, zipPath, update.AssetSizeBytes, progress, ct);
+        }
+        catch (Exception primaryEx) when (!ct.IsCancellationRequested && !string.IsNullOrWhiteSpace(update.FallbackDownloadUrl))
+        {
+            AppLog.Error($"Primary download failed ({update.SourceName}), falling back to alternate mirror", primaryEx);
+            progress?.Report(0.0);
+            await DownloadFileAsync(update.FallbackDownloadUrl!, zipPath, update.AssetSizeBytes, progress, ct);
         }
 
         progress?.Report(0.96);
@@ -254,7 +221,130 @@ public sealed class GitHubUpdateService
         requestAppExit();
     }
 
-    /// <summary>Compares semantic versions such as "0.1.0-alpha.3" vs "0.1.0-alpha.2" or "0.1.0".</summary>
+    private static async Task<(ReleaseCandidate? Candidate, string? Error)> TryQueryProviderAsync(
+        string sourceName,
+        string apiUrl,
+        CancellationToken ct)
+    {
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+
+            using var response = await Http.GetAsync(apiUrl, timeoutCts.Token);
+            if (!response.IsSuccessStatusCode)
+            {
+                return (null, $"HTTP {(int)response.StatusCode}");
+            }
+
+            await using var stream = await response.Content.ReadAsStreamAsync(timeoutCts.Token);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: timeoutCts.Token);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                return (null, "响应格式无效");
+            }
+
+            ReleaseCandidate? newest = null;
+            foreach (var rel in doc.RootElement.EnumerateArray())
+            {
+                if (rel.TryGetProperty("draft", out var draftProp) && draftProp.ValueKind == JsonValueKind.True)
+                {
+                    continue;
+                }
+
+                string tag = rel.TryGetProperty("tag_name", out var tagProp) ? (tagProp.GetString() ?? string.Empty) : string.Empty;
+                if (string.IsNullOrWhiteSpace(tag))
+                {
+                    continue;
+                }
+
+                string version = tag.TrimStart('v', 'V');
+                string? htmlUrl = rel.TryGetProperty("html_url", out var htmlProp) ? htmlProp.GetString() : null;
+
+                string? bestName = null;
+                string? bestUrl = null;
+                long bestSize = 0;
+
+                if (rel.TryGetProperty("assets", out var assetsProp) && assetsProp.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var asset in assetsProp.EnumerateArray())
+                    {
+                        string name = asset.TryGetProperty("name", out var nProp) ? (nProp.GetString() ?? string.Empty) : string.Empty;
+                        string url = asset.TryGetProperty("browser_download_url", out var uProp) ? (uProp.GetString() ?? string.Empty) : string.Empty;
+                        long size = asset.TryGetProperty("size", out var sProp) && sProp.ValueKind == JsonValueKind.Number ? sProp.GetInt64() : 0;
+
+                        if (!name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(url))
+                        {
+                            continue;
+                        }
+
+                        if (bestUrl is null || name.Contains("standalone", StringComparison.OrdinalIgnoreCase))
+                        {
+                            bestName = name;
+                            bestUrl = url;
+                            bestSize = size;
+                            if (name.Contains("standalone", StringComparison.OrdinalIgnoreCase))
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if (bestUrl is null)
+                {
+                    continue;
+                }
+
+                var candidate = new ReleaseCandidate(version, tag, bestName!, bestUrl, bestSize, sourceName, htmlUrl);
+                if (newest is null || CompareSemVer(candidate.Version, newest.Version) > 0)
+                {
+                    newest = candidate;
+                }
+            }
+
+            return (newest, newest is null ? "未找到压缩包" : null);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return (null, "请求超时");
+        }
+        catch (Exception ex)
+        {
+            return (null, ex.Message);
+        }
+    }
+
+    private static async Task DownloadFileAsync(
+        string url,
+        string zipPath,
+        long expectedBytes,
+        IProgress<double>? progress,
+        CancellationToken ct)
+    {
+        AppLog.Info($"Downloading update from {url} -> {zipPath}");
+        using var response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+        response.EnsureSuccessStatusCode();
+        long? totalBytes = response.Content.Headers.ContentLength ?? (expectedBytes > 0 ? expectedBytes : null);
+
+        await using var src = await response.Content.ReadAsStreamAsync(ct);
+        await using var dst = File.Create(zipPath);
+
+        var buffer = new byte[81920];
+        long readTotal = 0;
+        int bytesRead;
+        while ((bytesRead = await src.ReadAsync(buffer, ct)) > 0)
+        {
+            await dst.WriteAsync(buffer.AsMemory(0, bytesRead), ct);
+            readTotal += bytesRead;
+            if (totalBytes is > 0)
+            {
+                progress?.Report(Math.Clamp((double)readTotal / totalBytes.Value, 0.0, 0.95));
+            }
+        }
+    }
+
+    /// <summary>Compares semantic versions such as "0.1.0-alpha.8" vs "0.1.0-alpha.7" or "0.1.0".</summary>
     public static int CompareSemVer(string a, string b)
     {
         var (coreA, preA) = SplitSemVer(a);
@@ -270,7 +360,6 @@ public sealed class GitHubUpdateService
             }
         }
 
-        // Stable release > prerelease of same core version.
         if (string.IsNullOrEmpty(preA) && string.IsNullOrEmpty(preB)) return 0;
         if (string.IsNullOrEmpty(preA)) return 1;
         if (string.IsNullOrEmpty(preB)) return -1;
@@ -318,4 +407,13 @@ public sealed class GitHubUpdateService
     }
 
     private static string EscapePsSingleQuote(string value) => value.Replace("'", "''");
+
+    private sealed record ReleaseCandidate(
+        string Version,
+        string TagName,
+        string AssetName,
+        string DownloadUrl,
+        long AssetSizeBytes,
+        string SourceName,
+        string? ReleasePageUrl);
 }

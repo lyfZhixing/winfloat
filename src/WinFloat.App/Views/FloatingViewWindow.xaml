@@ -231,6 +231,27 @@
             </StackPanel>
         </Border>
 
+        <!-- Hover-only compact KeepAlive hint pill (never obstructs small floating views at rest) -->
+        <Border
+            x:Name="KeepAliveHintPill"
+            Margin="8"
+            Padding="7,2"
+            HorizontalAlignment="Left"
+            VerticalAlignment="Bottom"
+            CornerRadius="10"
+            Background="{ThemeResource AcrylicBackgroundFillColorDefaultBrush}"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            BorderThickness="1"
+            Opacity="0"
+            IsHitTestVisible="False"
+            Visibility="Collapsed"
+            Tapped="OnStatusBadgeTapped">
+            <Border.OpacityTransition>
+                <ScalarTransition Duration="0:0:0.15" />
+            </Border.OpacityTransition>
+            <TextBlock x:Name="KeepAliveHintText" FontSize="11" VerticalAlignment="Center" />
+        </Border>
+
         <!-- Centered UIPI access denied notice -->
         <Border
             x:Name="AccessDeniedOverlay"

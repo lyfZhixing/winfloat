@@ -14,6 +14,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
@@ -61,3 +63,55 @@ jobs:
 
             ### 运行方式
             解压 `${{ env.ZIP_NAME }}` 后直接双击运行 `WinFloat.App.exe`（无需安装 .NET 或 Windows App Runtime，仅需 Windows 10 19041+ / Windows 11 x64）。
+
+      - name: Sync repository and Release to Gitee
+        if: ${{ secrets.GITEE_TOKEN != '' }}
+        shell: pwsh
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $owner = "lyfZhixing"
+          $repo = "winfloat"
+          $zipPath = $env:ZIP_NAME
+
+          # 1. Push commit & tag to Gitee mirror
+          $basic = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("${owner}:$($env:GITEE_TOKEN)"))
+          git -c "http.https://gitee.com/.extraHeader=Authorization: Basic $basic" push "https://gitee.com/$owner/$repo.git" "HEAD:refs/heads/main" --force-with-lease
+          git -c "http.https://gitee.com/.extraHeader=Authorization: Basic $basic" push "https://gitee.com/$owner/$repo.git" "refs/tags/$tag" --force
+
+          # 2. Create or fetch Gitee Release for this tag
+          $notes = @"
+          ## WinFloat $tag
+
+          > 当前处于 Alpha 测试阶段，功能尚在持续完善中，欢迎提交 Issue 反馈。
+
+          Windows 10/11 轻量级任意窗口/局部区域置顶悬浮视窗（**零依赖独立版**，已内置 .NET 10 与 Windows App SDK 运行时，解压即用）。
+
+          ### 运行方式
+          解压 ``$zipPath`` 后直接双击运行 ``WinFloat.App.exe``（无需安装 .NET 或 Windows App Runtime，仅需 Windows 10 19041+ / Windows 11 x64）。
+          "@
+          $isPre = if ($tag -match '-') { 'true' } else { 'false' }
+          $relId = $null
+          try {
+            $existing = Invoke-RestMethod "https://gitee.com/api/v5/repos/$owner/$repo/releases/tags/$tag?access_token=$($env:GITEE_TOKEN)"
+            $relId = $existing.id
+          } catch {
+            $relBody = @{
+              access_token = $env:GITEE_TOKEN
+              tag_name = $tag
+              name = "WinFloat $tag"
+              body = $notes
+              prerelease = $isPre
+              target_commitish = 'main'
+            }
+            $created = Invoke-RestMethod -Method Post -Uri "https://gitee.com/api/v5/repos/$owner/$repo/releases" -Body $relBody
+            $relId = $created.id
+          }
+
+          # 3. Upload standalone zip asset to Gitee Release
+          if ($relId) {
+            curl.exe -fsSL -X POST "https://gitee.com/api/v5/repos/$owner/$repo/releases/$relId/attach_files" `
+              -F "access_token=$($env:GITEE_TOKEN)" `
+              -F "file=@$zipPath"
+          }
