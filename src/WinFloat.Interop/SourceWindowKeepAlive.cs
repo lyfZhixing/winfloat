@@ -331,8 +331,10 @@ public sealed class SourceWindowKeepAlive : IDisposable
     {
         nint hwnd = state.Hwnd;
 
-        // 1. Restore original extended style (removes WS_EX_TOOLWINDOW & restores WS_EX_APPWINDOW / TopMost flags).
-        NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, state.OrigExStyle);
+        // 1. Restore original extended style (removes WS_EX_TOOLWINDOW and strips WS_EX_TOPMOST so
+        // fullscreen browser videos or stashed windows never stay stuck always-on-top after restore).
+        nint restoredExStyle = state.OrigExStyle & ~NativeMethods.WS_EX_TOPMOST;
+        NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, restoredExStyle);
 
         // 2. Restore taskbar tab and attempt to return the window to its original virtual desktop.
         TrySetTaskbarTab(hwnd, visible: true);
@@ -341,14 +343,13 @@ public sealed class SourceWindowKeepAlive : IDisposable
             TryMoveWindowToDesktopId(hwnd, state.OrigDesktopId);
         }
 
-        nint zAfter = state.WasTopMost ? NativeMethods.HWND_TOPMOST : NativeMethods.HWND_NOTOPMOST;
         if (state.WasMaximized)
         {
             // Restore normal bounds first (without WS_MAXIMIZE set yet), then properly maximize via ShowWindow/SetWindowPlacement.
             var normal = state.NormalRect;
             NativeMethods.SetWindowPos(
                 hwnd,
-                zAfter,
+                NativeMethods.HWND_NOTOPMOST,
                 normal.Left,
                 normal.Top,
                 Math.Max(160, normal.Width),
@@ -369,7 +370,7 @@ public sealed class SourceWindowKeepAlive : IDisposable
             var orig = state.OrigRect;
             NativeMethods.SetWindowPos(
                 hwnd,
-                zAfter,
+                NativeMethods.HWND_NOTOPMOST,
                 orig.Left,
                 orig.Top,
                 Math.Max(160, orig.Width),
@@ -378,7 +379,19 @@ public sealed class SourceWindowKeepAlive : IDisposable
             NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWNOACTIVATE);
         }
 
-        AppLog.Info($"SourceWindowKeepAlive restored hwnd=0x{hwnd:X}, wasMax={state.WasMaximized}, rect=({state.OrigRect.Left},{state.OrigRect.Top},{state.OrigRect.Right},{state.OrigRect.Bottom})");
+        // 3. Final safety pass: explicitly demote to HWND_NOTOPMOST after ShowWindow/SetWindowPlacement
+        // so fullscreen browser windows cannot remain stuck in the topmost Z-order band.
+        NativeMethods.SetWindowPos(
+            hwnd,
+            NativeMethods.HWND_NOTOPMOST,
+            0,
+            0,
+            0,
+            0,
+            NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+
+        bool topMostAfter = (NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE) & NativeMethods.WS_EX_TOPMOST) != 0;
+        AppLog.Info($"SourceWindowKeepAlive restored hwnd=0x{hwnd:X}, wasMax={state.WasMaximized}, topMostAfter={topMostAfter}, rect=({state.OrigRect.Left},{state.OrigRect.Top},{state.OrigRect.Right},{state.OrigRect.Bottom})");
     }
 
     private static void TrySetTaskbarTab(nint hwnd, bool visible)
