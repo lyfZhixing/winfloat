@@ -179,6 +179,22 @@ public sealed class RegionPickerOverlay
         state.BackdropHwnd = backdropHwnd;
         NativeMethods.SetLayeredWindowAttributes(backdropHwnd, 0, DimAlpha, NativeMethods.LWA_ALPHA);
 
+        // 1/255 alpha shield placed over the cutout hole during edit mode: visually 100% transparent,
+        // yet solid to Win32 hit-testing so clicks inside the candidate region never penetrate to the
+        // underlying app and instead smoothly drag/move the candidate selection.
+        nint shieldHwnd = NativeMethods.CreateWindowExW(
+            NativeMethods.WS_EX_TOPMOST_U | NativeMethods.WS_EX_TOOLWINDOW_U |
+            NativeMethods.WS_EX_LAYERED_U | NativeMethods.WS_EX_NOACTIVATE_U,
+            BackdropClassName,
+            "WinFloatPickerShield",
+            NativeMethods.WS_POPUP,
+            0, 0, 0, 0, 0, 0, hInstance, 0);
+        if (shieldHwnd != 0)
+        {
+            NativeMethods.SetLayeredWindowAttributes(shieldHwnd, 0, 1, NativeMethods.LWA_ALPHA);
+            state.SelectionShieldHwnd = shieldHwnd;
+        }
+
         uint overlayExStyle = NativeMethods.WS_EX_TOPMOST_U | NativeMethods.WS_EX_TOOLWINDOW_U |
                               NativeMethods.WS_EX_TRANSPARENT_U | NativeMethods.WS_EX_NOACTIVATE_U;
 
@@ -233,6 +249,7 @@ public sealed class RegionPickerOverlay
         DestroyIfValid(state.ToolbarHudHwnd);
         for (int i = 0; i < 8; i++) DestroyIfValid(state.HandleHwnds[i]);
         for (int i = 0; i < 4; i++) DestroyIfValid(state.BorderHwnds[i]);
+        DestroyIfValid(state.SelectionShieldHwnd);
         DestroyIfValid(backdropHwnd);
 
         CleanupGdiAndClasses();
@@ -323,6 +340,7 @@ public sealed class RegionPickerOverlay
         private NativeMethods.POINT _lastInsideClickPt;
 
         public nint BackdropHwnd { get; set; }
+        public nint SelectionShieldHwnd { get; set; }
         public nint[] BorderHwnds { get; } = new nint[4]; // Top, Bottom, Left, Right
         public nint[] HandleHwnds { get; } = new nint[8]; // TL, T, TR, R, BR, B, BL, L
         public nint InfoHudHwnd { get; set; }
@@ -383,7 +401,7 @@ public sealed class RegionPickerOverlay
                     return 0;
 
                 case NativeMethods.WM_LBUTTONDOWN:
-                    NativeMethods.SetCapture(hWnd);
+                    NativeMethods.SetCapture(BackdropHwnd);
                     if (NativeMethods.GetCursorPos(out var downPt))
                     {
                         HandleLeftButtonDown(downPt);
@@ -410,7 +428,10 @@ public sealed class RegionPickerOverlay
                     return 0;
 
                 case NativeMethods.WM_DESTROY:
-                    NativeMethods.PostQuitMessage(0);
+                    if (hWnd == BackdropHwnd)
+                    {
+                        NativeMethods.PostQuitMessage(0);
+                    }
                     return 0;
             }
 
@@ -896,6 +917,18 @@ public sealed class RegionPickerOverlay
                 return;
             }
 
+            if (SelectionShieldHwnd != 0 && rx > lx && ry > ly)
+            {
+                NativeMethods.SetWindowPos(
+                    SelectionShieldHwnd,
+                    NativeMethods.HWND_TOPMOST,
+                    _vx + lx,
+                    _vy + ly,
+                    rx - lx,
+                    ry - ly,
+                    NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+            }
+
             _hasCutout = true;
         }
 
@@ -906,6 +939,7 @@ public sealed class RegionPickerOverlay
                 return;
             }
 
+            HideWindow(SelectionShieldHwnd);
             NativeMethods.SetWindowRgn(BackdropHwnd, 0, true);
             _hasCutout = false;
         }

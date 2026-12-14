@@ -544,7 +544,6 @@ public sealed partial class FloatingViewWindow : Window
         if (_isInteractiveMode && edge == 0)
         {
             var (nx, ny) = ComputeNormalizedPoint(e);
-            PositionInteractiveInputSink(e);
             if (InputForwarder.ForwardMouseButton(_selection.TargetHwnd, _selection.CropRect, nx, ny, isDown: true, isRightButton: false, out nint childHwnd))
             {
                 _lastForwardedChildHwnd = childHwnd;
@@ -724,16 +723,6 @@ public sealed partial class FloatingViewWindow : Window
         double w = Math.Max(1.0, VideoPanel.ActualWidth);
         double h = Math.Max(1.0, VideoPanel.ActualHeight);
         return (Math.Clamp(pt.X / w, 0.0, 1.0), Math.Clamp(pt.Y / h, 0.0, 1.0));
-    }
-
-    private void PositionInteractiveInputSink(PointerRoutedEventArgs e)
-    {
-        var pt = e.GetCurrentPoint(RootGrid).Position;
-        double maxW = Math.Max(0, RootGrid.ActualWidth - InteractiveInputSink.Width);
-        double maxH = Math.Max(0, RootGrid.ActualHeight - InteractiveInputSink.Height);
-        double left = Math.Clamp(pt.X, 0, maxW);
-        double top = Math.Clamp(pt.Y, 0, maxH);
-        InteractiveInputSink.Margin = new Thickness(left, top, 0, 0);
     }
 
     private static int HitTestResizeEdge(NativeMethods.POINT pt, NativeMethods.RECT rect)

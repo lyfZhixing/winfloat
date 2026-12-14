@@ -49,14 +49,21 @@
             </MenuFlyout>
         </Grid.ContextFlyout>
 
-        <!-- Hidden IME-capable text sink behind VideoPanel with real single-line height so Windows IME
-             candidate windows anchor right at the user's click position inside the floating view. -->
+        <canvas:CanvasSwapChainPanel
+            x:Name="VideoPanel"
+            HorizontalAlignment="Stretch"
+            VerticalAlignment="Stretch" />
+
+        <!-- Hidden IME-capable text sink ABOVE VideoPanel (never occluded by DXGI SwapChain) with stable
+             bottom-left anchor and real single-line height so Chinese IME works cleanly and its candidate
+             window pops up right below the floating view instead of the bottom-right corner of the screen. -->
         <TextBox
             x:Name="InteractiveInputSink"
             Width="120"
             Height="32"
+            Margin="8,0,0,8"
             HorizontalAlignment="Left"
-            VerticalAlignment="Top"
+            VerticalAlignment="Bottom"
             Opacity="0.01"
             IsTabStop="True"
             PreviewKeyDown="OnInteractivePreviewKeyDown"
@@ -64,11 +71,6 @@
             TextCompositionEnded="OnInteractiveCompositionEnded"
             LostFocus="OnInteractiveSinkLostFocus"
             TextChanged="OnInteractiveTextChanged" />
-
-        <canvas:CanvasSwapChainPanel
-            x:Name="VideoPanel"
-            HorizontalAlignment="Stretch"
-            VerticalAlignment="Stretch" />
 
         <!-- Transparent pointer shield so clicks always route to RootGrid instead of InteractiveInputSink -->
         <Border Background="#01000000" />
