@@ -22,7 +22,7 @@ namespace WinFloat.App.Views;
 /// </summary>
 public sealed partial class FloatingViewWindow : Window
 {
-    private static readonly int[] FpsSteps = [1, 5, 15, 30, 60];
+    private static readonly int[] FpsSteps = [1, 5, 15, 30, 60, 120, 0];
 
     private readonly nint _hwnd;
     private readonly SelectionResult _selection;
@@ -49,6 +49,7 @@ public sealed partial class FloatingViewWindow : Window
     private bool _isInteractiveMode;
     private bool _isForwardingPointer;
     private bool _isImeComposing;
+    private int _imeCompositionLength;
     private bool _suppressInputSinkTextChanged;
     private nint _lastForwardedChildHwnd;
     private int _activeResizeEdge;
@@ -71,6 +72,7 @@ public sealed partial class FloatingViewWindow : Window
         _onKeepAlivePreferenceChanged = onKeepAlivePreferenceChanged;
 
         InitializeComponent();
+        SystemBackdrop = new WinUIEx.TransparentTintBackdrop();
 
         _hwnd = WindowNative.GetWindowHandle(this);
 
@@ -81,7 +83,8 @@ public sealed partial class FloatingViewWindow : Window
 
         // Bind UI controls to options.
         TitleText.Text = string.IsNullOrWhiteSpace(selection.SourceTitle) ? "WinFloat" : selection.SourceTitle;
-        FpsButton.Content = $"{_options.TargetFps}fps";
+        _options.TargetFps = WgcWindowCaptureSource.NormalizeTargetFps(_options.TargetFps);
+        FpsButton.Content = FormatFpsLabel(_options.TargetFps);
         PauseButton.IsChecked = _options.IsPaused;
         UpdatePauseVisual();
         TopMostButton.IsChecked = _options.IsAlwaysOnTop;
@@ -235,9 +238,19 @@ public sealed partial class FloatingViewWindow : Window
 
     private void OnWindowActivated(object sender, Microsoft.UI.Xaml.WindowActivatedEventArgs args)
     {
-        if (!_isDisposed && _options.IsAlwaysOnTop)
+        if (_isDisposed || args.WindowActivationState == WindowActivationState.Deactivated)
+        {
+            return;
+        }
+
+        if (_options.IsAlwaysOnTop)
         {
             Win32WindowHelper.SetAlwaysOnTop(_hwnd, true);
+        }
+
+        if (_isInteractiveMode && _openFlyoutCount == 0)
+        {
+            InteractiveInputSink.Focus(FocusState.Programmatic);
         }
     }
 
@@ -250,10 +263,18 @@ public sealed partial class FloatingViewWindow : Window
             presenter.IsAlwaysOnTop = _options.IsAlwaysOnTop;
         }
 
-        // Initial logical width clamped between 240 and 480 with source aspect ratio preserved.
+        // Scale logical min/max initial bounds by the window's DPI so floating views remain
+        // appropriately sized and never crush the toolbar on 4K/5K (e.g. 5120x2160) high-DPI monitors.
+        double dpiScale = NativeMethods.GetDpiScaleForWindow(_hwnd);
+        int minInitialWidth = (int)Math.Round(240 * dpiScale);
+        int maxInitialWidth = (int)Math.Round(480 * dpiScale);
+        int minInitialHeight = (int)Math.Round(90 * dpiScale);
+        _aspectRatioSizer.MinWidth = (int)Math.Round(160 * dpiScale);
+        _aspectRatioSizer.MinHeight = minInitialHeight;
+
         double aspect = _aspectRatioSizer.AspectRatio;
-        int initialWidth = (int)Math.Clamp(_selection.InitialPhysicalWidth, 240, 480);
-        int initialHeight = (int)Math.Max(90, Math.Round(initialWidth / aspect));
+        int initialWidth = (int)Math.Clamp(_selection.InitialPhysicalWidth, minInitialWidth, maxInitialWidth);
+        int initialHeight = (int)Math.Max(minInitialHeight, Math.Round(initialWidth / aspect));
         AppWindow.Resize(new SizeInt32(initialWidth, initialHeight));
 
         // Apply Win32 window styles first, then enforce AlwaysOnTop last so SWP_FRAMECHANGED cannot demote Z-order.
@@ -287,7 +308,7 @@ public sealed partial class FloatingViewWindow : Window
         {
             int x = unchecked((short)(e.Message.LParam & 0xFFFF));
             int y = unchecked((short)((e.Message.LParam >> 16) & 0xFFFF));
-            const int resizeGrip = 8;
+            int resizeGrip = GetScaledResizeGripPx();
 
             bool left = x >= rect.Left && x < rect.Left + resizeGrip;
             bool right = x <= rect.Right && x > rect.Right - resizeGrip;
@@ -469,11 +490,16 @@ public sealed partial class FloatingViewWindow : Window
 
     private void ApplyFps(int fps)
     {
-        int clamped = Math.Clamp(fps, 1, 60);
-        _options.TargetFps = clamped;
-        _captureSource.TargetFps = clamped;
-        FpsButton.Content = $"{clamped}fps";
+        int normalized = WgcWindowCaptureSource.NormalizeTargetFps(fps);
+        _options.TargetFps = normalized;
+        _captureSource.TargetFps = normalized;
+        FpsButton.Content = FormatFpsLabel(normalized);
     }
+
+    private static string FormatFpsLabel(int fps) => fps <= 0 ? "同步" : $"{fps}fps";
+
+    private int GetScaledResizeGripPx()
+        => Math.Max(8, (int)Math.Round(8 * NativeMethods.GetDpiScaleForWindow(_hwnd)));
 
     private void OnRootPointerEntered(object sender, PointerRoutedEventArgs e)
     {
@@ -725,9 +751,9 @@ public sealed partial class FloatingViewWindow : Window
         return (Math.Clamp(pt.X / w, 0.0, 1.0), Math.Clamp(pt.Y / h, 0.0, 1.0));
     }
 
-    private static int HitTestResizeEdge(NativeMethods.POINT pt, NativeMethods.RECT rect)
+    private int HitTestResizeEdge(NativeMethods.POINT pt, NativeMethods.RECT rect)
     {
-        const int grip = 8;
+        int grip = GetScaledResizeGripPx();
         bool left = pt.X >= rect.Left && pt.X < rect.Left + grip;
         bool right = pt.X <= rect.Right && pt.X > rect.Right - grip;
         bool top = pt.Y >= rect.Top && pt.Y < rect.Top + grip;
@@ -821,6 +847,7 @@ public sealed partial class FloatingViewWindow : Window
         else
         {
             _isImeComposing = false;
+            _imeCompositionLength = 0;
             _suppressInputSinkTextChanged = true;
             try
             {
@@ -836,7 +863,13 @@ public sealed partial class FloatingViewWindow : Window
 
     private void OnInteractivePreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (!_isInteractiveMode || _isImeComposing)
+        // Never intercept keys currently consumed by an IME (including VK_PROCESSKEY = 229 used by
+        // TSF IMEs such as WeChat IME in floating composition mode).
+        if (!_isInteractiveMode ||
+            _isImeComposing ||
+            _imeCompositionLength > 0 ||
+            (int)e.Key == 229 ||
+            (int)e.OriginalKey == 229)
         {
             return;
         }
@@ -886,50 +919,39 @@ public sealed partial class FloatingViewWindow : Window
         _isImeComposing = true;
     }
 
+    private void OnInteractiveCompositionChanged(TextBox sender, TextCompositionChangedEventArgs args)
+    {
+        _imeCompositionLength = args.Length;
+        _isImeComposing = args.Length > 0;
+        if (args.Length == 0)
+        {
+            DispatcherQueue.TryEnqueue(FlushInteractiveInputSink);
+        }
+    }
+
     private void OnInteractiveCompositionEnded(TextBox sender, TextCompositionEndedEventArgs args)
     {
         _isImeComposing = false;
+        _imeCompositionLength = 0;
         DispatcherQueue.TryEnqueue(FlushInteractiveInputSink);
     }
 
     private void OnInteractiveSinkLostFocus(object sender, RoutedEventArgs e)
     {
         _isImeComposing = false;
+        _imeCompositionLength = 0;
     }
 
     private void OnInteractiveTextChanged(object sender, TextChangedEventArgs e)
     {
-        if (!_isInteractiveMode || _suppressInputSinkTextChanged)
+        if (!_isInteractiveMode || _suppressInputSinkTextChanged || _isImeComposing || _imeCompositionLength > 0)
         {
             return;
         }
 
-        string text = InteractiveInputSink.Text;
-        if (string.IsNullOrEmpty(text))
+        if (string.IsNullOrEmpty(InteractiveInputSink.Text))
         {
             return;
-        }
-
-        // While Chinese/CJK IME is composing, text contains only ASCII pinyin/pre-edit letters.
-        // Once non-ASCII (e.g. Chinese characters) appears, the IME has committed even if TextCompositionEnded lags.
-        if (_isImeComposing)
-        {
-            bool hasNonAscii = false;
-            foreach (char ch in text)
-            {
-                if (ch > 0x7F)
-                {
-                    hasNonAscii = true;
-                    break;
-                }
-            }
-
-            if (!hasNonAscii)
-            {
-                return;
-            }
-
-            _isImeComposing = false;
         }
 
         DispatcherQueue.TryEnqueue(FlushInteractiveInputSink);
@@ -937,7 +959,7 @@ public sealed partial class FloatingViewWindow : Window
 
     private void FlushInteractiveInputSink()
     {
-        if (!_isInteractiveMode || _suppressInputSinkTextChanged)
+        if (!_isInteractiveMode || _suppressInputSinkTextChanged || _isImeComposing || _imeCompositionLength > 0)
         {
             return;
         }
@@ -1089,11 +1111,47 @@ public sealed partial class FloatingViewWindow : Window
         UpdateStatusBadge(_captureSource.State);
     }
 
-    private void OnFpsSelected(object sender, RoutedEventArgs e)
+    private void OnFpsFlyoutOpened(object? sender, object e)
     {
-        if (sender is MenuFlyoutItem { Tag: string tag } && int.TryParse(tag, out int fps))
+        OnFlyoutOpened(sender, e);
+        CustomFpsBox.Text = _options.TargetFps > 0 ? _options.TargetFps.ToString() : string.Empty;
+    }
+
+    private void OnFpsPresetClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string tag } && int.TryParse(tag, out int fps))
         {
             ApplyFps(fps);
+            FpsFlyout.Hide();
+            ShowToast(fps <= 0 ? "已切换为源窗口帧同步" : $"帧率已设为 {fps} fps", 800);
+        }
+    }
+
+    private void OnApplyCustomFpsClick(object sender, RoutedEventArgs e)
+    {
+        TryApplyCustomFpsFromBox();
+    }
+
+    private void OnCustomFpsBoxKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter)
+        {
+            TryApplyCustomFpsFromBox();
+            e.Handled = true;
+        }
+    }
+
+    private void TryApplyCustomFpsFromBox()
+    {
+        if (int.TryParse(CustomFpsBox.Text.Trim(), out int fps) && fps >= 1 && fps <= 240)
+        {
+            ApplyFps(fps);
+            FpsFlyout.Hide();
+            ShowToast($"帧率已设为 {fps} fps", 800);
+        }
+        else
+        {
+            ShowToast("请输入 1 ~ 240 之间的整数帧率", 1000);
         }
     }
 

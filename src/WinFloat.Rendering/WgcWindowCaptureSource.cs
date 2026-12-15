@@ -46,7 +46,7 @@ public sealed class WgcWindowCaptureSource : ICaptureSource
             ? NativeMethods.GetWindowTitle(targetHwnd)
             : sourceTitle;
         _cropRect = (cropRect ?? NormalizedRect.Full).Clamp();
-        _targetFps = Math.Clamp(targetFps, 1, 60);
+        _targetFps = NormalizeTargetFps(targetFps);
         _dedicatedDevice = device;
     }
 
@@ -57,8 +57,11 @@ public sealed class WgcWindowCaptureSource : ICaptureSource
     public int TargetFps
     {
         get => Volatile.Read(ref _targetFps);
-        set => Volatile.Write(ref _targetFps, Math.Clamp(value, 1, 60));
+        set => Volatile.Write(ref _targetFps, NormalizeTargetFps(value));
     }
+
+    /// <summary>Normalizes FPS: 0 means 1:1 frame sync with the source window; positive values clamp to 1..240.</summary>
+    public static int NormalizeTargetFps(int fps) => fps <= 0 ? 0 : Math.Clamp(fps, 1, 240);
 
     public bool IsPaused
     {
@@ -319,17 +322,20 @@ public sealed class WgcWindowCaptureSource : ICaptureSource
             return;
         }
 
-        // Timestamp-based FPS throttling.
+        // Timestamp-based FPS throttling (0 = true 1:1 frame sync with source window updates).
         int fps = TargetFps;
-        long now = Stopwatch.GetTimestamp();
-        long minIntervalTicks = _stopwatchFrequency / Math.Max(1, fps);
-        long last = Interlocked.Read(ref _lastFrameTimestamp);
-        if (last != 0 && (now - last) < minIntervalTicks)
+        if (fps > 0)
         {
-            return;
-        }
+            long now = Stopwatch.GetTimestamp();
+            long minIntervalTicks = _stopwatchFrequency / fps;
+            long last = Interlocked.Read(ref _lastFrameTimestamp);
+            if (last != 0 && (now - last) < minIntervalTicks)
+            {
+                return;
+            }
 
-        Interlocked.Exchange(ref _lastFrameTimestamp, now);
+            Interlocked.Exchange(ref _lastFrameTimestamp, now);
+        }
 
         try
         {

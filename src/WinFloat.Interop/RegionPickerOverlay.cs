@@ -108,11 +108,10 @@ public sealed class RegionPickerOverlay
         nint hudBgBrush = NativeMethods.CreateSolidBrush(HudBgColorRef);
         nint hudHoverBrush = NativeMethods.CreateSolidBrush(HudHoverBgColorRef);
         nint hudBorderBrush = NativeMethods.CreateSolidBrush(HudBorderColorRef);
-        nint hudFont = NativeMethods.CreateFontW(-13, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI");
 
         var state = new OverlaySessionState(
             vx, vy, vw, vh, cachedWindows, cursors,
-            accentBrush, accentHoverBrush, hudBgBrush, hudHoverBrush, hudBorderBrush, hudFont);
+            accentBrush, accentHoverBrush, hudBgBrush, hudHoverBrush, hudBorderBrush);
 
         NativeMethods.WndProcDelegate backdropProc = state.BackdropWndProc;
         NativeMethods.WndProcDelegate borderProc = (h, m, w, l) => NativeMethods.DefWindowProcW(h, m, w, l);
@@ -260,13 +259,13 @@ public sealed class RegionPickerOverlay
 
         void CleanupGdiAndClasses()
         {
+            state.DisposeGdiResources();
             NativeMethods.DeleteObject(dimBrush);
             NativeMethods.DeleteObject(accentBrush);
             NativeMethods.DeleteObject(accentHoverBrush);
             NativeMethods.DeleteObject(hudBgBrush);
             NativeMethods.DeleteObject(hudHoverBrush);
             NativeMethods.DeleteObject(hudBorderBrush);
-            if (hudFont != 0) NativeMethods.DeleteObject(hudFont);
             NativeMethods.UnregisterClassW(BackdropClassName, hInstance);
             NativeMethods.UnregisterClassW(BorderClassName, hInstance);
             NativeMethods.UnregisterClassW(HudClassName, hInstance);
@@ -302,8 +301,6 @@ public sealed class RegionPickerOverlay
         private const int BtnReselect = 1;
         private const int BtnCancel = 2;
         private const int BtnConfirm = 3;
-        private const int ToolbarHeight = 34;
-        private const int InfoHudHeight = 26;
 
         private readonly int _vx;
         private readonly int _vy;
@@ -316,7 +313,16 @@ public sealed class RegionPickerOverlay
         private readonly nint _hudBgBrush;
         private readonly nint _hudHoverBrush;
         private readonly nint _hudBorderBrush;
-        private readonly nint _hudFont;
+
+        // Per-monitor DPI-scaled UI metrics (updated dynamically to match the monitor under the selection)
+        private double _dpiScale = 1.0;
+        private nint _hudFont;
+        private int _toolbarWidth = 254;
+        private int _toolbarHeight = 34;
+        private int _infoHudHeight = 26;
+        private int _borderThickness = BorderThicknessPx;
+        private int _handleSize = HandleSizePx;
+        private int _edgeHitZone = EdgeHitZonePx;
 
         private WindowCandidate? _hovered;
         private DragAction _dragAction = DragAction.None;
@@ -355,8 +361,7 @@ public sealed class RegionPickerOverlay
             nint accentHoverBrush,
             nint hudBgBrush,
             nint hudHoverBrush,
-            nint hudBorderBrush,
-            nint hudFont)
+            nint hudBorderBrush)
         {
             _vx = vx;
             _vy = vy;
@@ -369,13 +374,77 @@ public sealed class RegionPickerOverlay
             _hudBgBrush = hudBgBrush;
             _hudHoverBrush = hudHoverBrush;
             _hudBorderBrush = hudBorderBrush;
-            _hudFont = hudFont;
 
-            // 4 buttons in toolbar: [16:9 (58)] [重选 (52)] [取消 (52)] [✓ 确认 (72)] -> total width = 248
-            _toolbarButtonLocalRects[Btn16x9] = new NativeMethods.RECT { Left = 4, Top = 4, Right = 62, Bottom = 30 };
-            _toolbarButtonLocalRects[BtnReselect] = new NativeMethods.RECT { Left = 66, Top = 4, Right = 118, Bottom = 30 };
-            _toolbarButtonLocalRects[BtnCancel] = new NativeMethods.RECT { Left = 122, Top = 4, Right = 174, Bottom = 30 };
-            _toolbarButtonLocalRects[BtnConfirm] = new NativeMethods.RECT { Left = 178, Top = 4, Right = 250, Bottom = 30 };
+            double initialScale = NativeMethods.GetCursorPos(out var pt)
+                ? NativeMethods.GetDpiScaleForPoint(pt)
+                : NativeMethods.GetDpiScaleForWindow(0);
+            ApplyDpiScale(initialScale, force: true);
+        }
+
+        public void DisposeGdiResources()
+        {
+            if (_hudFont != 0)
+            {
+                NativeMethods.DeleteObject(_hudFont);
+                _hudFont = 0;
+            }
+        }
+
+        private int Scale(int basePx) => Math.Max(1, (int)Math.Round(basePx * _dpiScale));
+
+        private void UpdateDpiScaleForRect(NativeMethods.RECT r)
+        {
+            var center = new NativeMethods.POINT
+            {
+                X = (r.Left + r.Right) / 2,
+                Y = (r.Top + r.Bottom) / 2
+            };
+            ApplyDpiScale(NativeMethods.GetDpiScaleForPoint(center), force: false);
+        }
+
+        private void ApplyDpiScale(double scale, bool force)
+        {
+            double clamped = Math.Clamp(scale, 1.0, 4.0);
+            if (!force && Math.Abs(clamped - _dpiScale) < 0.01)
+            {
+                return;
+            }
+
+            _dpiScale = clamped;
+            if (_hudFont != 0)
+            {
+                NativeMethods.DeleteObject(_hudFont);
+            }
+
+            int fontHeight = -Math.Max(13, (int)Math.Round(13.0 * _dpiScale));
+            _hudFont = NativeMethods.CreateFontW(fontHeight, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI");
+
+            _borderThickness = Math.Max(BorderThicknessPx, Scale(BorderThicknessPx));
+            _handleSize = Math.Max(HandleSizePx, Scale(HandleSizePx));
+            _edgeHitZone = Math.Max(EdgeHitZonePx, Scale(EdgeHitZonePx));
+            _infoHudHeight = Scale(26);
+            _toolbarHeight = Scale(34);
+
+            int pad = Scale(4);
+            int gap = Scale(4);
+            int w0 = Scale(58);
+            int w1 = Scale(52);
+            int w2 = Scale(52);
+            int w3 = Scale(72);
+            int btnTop = pad;
+            int btnBottom = _toolbarHeight - pad;
+
+            int x0 = pad;
+            int x1 = x0 + w0 + gap;
+            int x2 = x1 + w1 + gap;
+            int x3 = x2 + w2 + gap;
+            _toolbarWidth = x3 + w3 + pad;
+
+            // 4 buttons in toolbar: [16:9] [重选] [取消] [✓ 确认]
+            _toolbarButtonLocalRects[Btn16x9] = new NativeMethods.RECT { Left = x0, Top = btnTop, Right = x0 + w0, Bottom = btnBottom };
+            _toolbarButtonLocalRects[BtnReselect] = new NativeMethods.RECT { Left = x1, Top = btnTop, Right = x1 + w1, Bottom = btnBottom };
+            _toolbarButtonLocalRects[BtnCancel] = new NativeMethods.RECT { Left = x2, Top = btnTop, Right = x2 + w2, Bottom = btnBottom };
+            _toolbarButtonLocalRects[BtnConfirm] = new NativeMethods.RECT { Left = x3, Top = btnTop, Right = x3 + w3, Bottom = btnBottom };
         }
 
         public nint BackdropWndProc(nint hWnd, uint msg, nint wParam, nint lParam)
@@ -946,6 +1015,7 @@ public sealed class RegionPickerOverlay
 
         private void ShowBorderRect(NativeMethods.RECT r)
         {
+            UpdateDpiScaleForRect(r);
             int left = Math.Clamp(r.Left, _vx, _vx + _vw);
             int top = Math.Clamp(r.Top, _vy, _vy + _vh);
             int right = Math.Clamp(r.Right, _vx, _vx + _vw);
@@ -960,7 +1030,7 @@ public sealed class RegionPickerOverlay
             }
 
             const uint flags = NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW;
-            int t = Math.Min(BorderThicknessPx, Math.Min(width, height));
+            int t = Math.Min(_borderThickness, Math.Min(width, height));
 
             NativeMethods.SetWindowPos(BorderHwnds[0], NativeMethods.HWND_TOPMOST, left, top, width, t, flags);
             NativeMethods.SetWindowPos(BorderHwnds[1], NativeMethods.HWND_TOPMOST, left, bottom - t, width, t, flags);
@@ -978,8 +1048,10 @@ public sealed class RegionPickerOverlay
 
         private void ShowHandles(NativeMethods.RECT r)
         {
+            UpdateDpiScaleForRect(r);
             const uint flags = NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW;
-            int half = HandleSizePx / 2;
+            int handleSize = _handleSize;
+            int half = handleSize / 2;
             int midX = (r.Left + r.Right) / 2;
             int midY = (r.Top + r.Bottom) / 2;
 
@@ -998,9 +1070,9 @@ public sealed class RegionPickerOverlay
             for (int i = 0; i < 8; i++)
             {
                 if (HandleHwnds[i] == 0) continue;
-                int hx = Math.Clamp(pts[i].x - half, _vx, _vx + _vw - HandleSizePx);
-                int hy = Math.Clamp(pts[i].y - half, _vy, _vy + _vh - HandleSizePx);
-                NativeMethods.SetWindowPos(HandleHwnds[i], NativeMethods.HWND_TOPMOST, hx, hy, HandleSizePx, HandleSizePx, flags);
+                int hx = Math.Clamp(pts[i].x - half, _vx, _vx + _vw - handleSize);
+                int hy = Math.Clamp(pts[i].y - half, _vy, _vy + _vh - handleSize);
+                NativeMethods.SetWindowPos(HandleHwnds[i], NativeMethods.HWND_TOPMOST, hx, hy, handleSize, handleSize, flags);
                 NativeMethods.InvalidateRect(HandleHwnds[i], 0, true);
             }
         }
@@ -1009,21 +1081,25 @@ public sealed class RegionPickerOverlay
         {
             if (InfoHudHwnd == 0) return;
 
+            UpdateDpiScaleForRect(r);
             string ratioLabel = FormatAspectRatio(r.Width, r.Height);
             _infoText = _lock16x9
                 ? $"{r.Width} × {r.Height}  ({ratioLabel} · 已锁定)"
                 : $"{r.Width} × {r.Height}  ({ratioLabel})";
 
-            int hudW = _lock16x9 ? 236 : 186;
-            int x = Math.Clamp(r.Left, _vx + 4, _vx + _vw - hudW - 4);
-            int y = r.Top - InfoHudHeight - 6;
-            if (y < _vy + 4)
+            int hudW = Scale(_lock16x9 ? 236 : 186);
+            int hudH = _infoHudHeight;
+            int margin = Scale(4);
+            int gap = Scale(6);
+            int x = Math.Clamp(r.Left, _vx + margin, _vx + _vw - hudW - margin);
+            int y = r.Top - hudH - gap;
+            if (y < _vy + margin)
             {
-                y = Math.Min(r.Top + 6, _vy + _vh - InfoHudHeight - 4);
+                y = Math.Min(r.Top + gap, _vy + _vh - hudH - margin);
             }
 
             const uint flags = NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW;
-            NativeMethods.SetWindowPos(InfoHudHwnd, NativeMethods.HWND_TOPMOST, x, y, hudW, InfoHudHeight, flags);
+            NativeMethods.SetWindowPos(InfoHudHwnd, NativeMethods.HWND_TOPMOST, x, y, hudW, hudH, flags);
             NativeMethods.InvalidateRect(InfoHudHwnd, 0, true);
         }
 
@@ -1031,21 +1107,25 @@ public sealed class RegionPickerOverlay
         {
             if (ToolbarHudHwnd == 0) return;
 
-            const int tbW = 254;
-            int x = Math.Clamp(r.Right - tbW, _vx + 4, _vx + _vw - tbW - 4);
-            int y = r.Bottom + 8;
-            if (y + ToolbarHeight > _vy + _vh - 4)
+            UpdateDpiScaleForRect(r);
+            int tbW = _toolbarWidth;
+            int tbH = _toolbarHeight;
+            int margin = Scale(4);
+            int gap = Scale(8);
+            int x = Math.Clamp(r.Right - tbW, _vx + margin, _vx + _vw - tbW - margin);
+            int y = r.Bottom + gap;
+            if (y + tbH > _vy + _vh - margin)
             {
-                y = r.Top - ToolbarHeight - 8;
+                y = r.Top - tbH - gap;
             }
-            if (y < _vy + 4)
+            if (y < _vy + margin)
             {
-                y = Math.Clamp(r.Bottom - ToolbarHeight - 8, _vy + 4, _vy + _vh - ToolbarHeight - 4);
+                y = Math.Clamp(r.Bottom - tbH - gap, _vy + margin, _vy + _vh - tbH - margin);
             }
 
-            _toolbarScreenRect = new NativeMethods.RECT { Left = x, Top = y, Right = x + tbW, Bottom = y + ToolbarHeight };
+            _toolbarScreenRect = new NativeMethods.RECT { Left = x, Top = y, Right = x + tbW, Bottom = y + tbH };
             const uint flags = NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW;
-            NativeMethods.SetWindowPos(ToolbarHudHwnd, NativeMethods.HWND_TOPMOST, x, y, tbW, ToolbarHeight, flags);
+            NativeMethods.SetWindowPos(ToolbarHudHwnd, NativeMethods.HWND_TOPMOST, x, y, tbW, tbH, flags);
             NativeMethods.InvalidateRect(ToolbarHudHwnd, 0, true);
         }
 
@@ -1134,12 +1214,13 @@ public sealed class RegionPickerOverlay
             return -1;
         }
 
-        private static int HitTestEditEdge(NativeMethods.POINT pt, NativeMethods.RECT r)
+        private int HitTestEditEdge(NativeMethods.POINT pt, NativeMethods.RECT r)
         {
-            bool nearLeft = Math.Abs(pt.X - r.Left) <= EdgeHitZonePx && pt.Y >= r.Top - EdgeHitZonePx && pt.Y <= r.Bottom + EdgeHitZonePx;
-            bool nearRight = Math.Abs(pt.X - r.Right) <= EdgeHitZonePx && pt.Y >= r.Top - EdgeHitZonePx && pt.Y <= r.Bottom + EdgeHitZonePx;
-            bool nearTop = Math.Abs(pt.Y - r.Top) <= EdgeHitZonePx && pt.X >= r.Left - EdgeHitZonePx && pt.X <= r.Right + EdgeHitZonePx;
-            bool nearBottom = Math.Abs(pt.Y - r.Bottom) <= EdgeHitZonePx && pt.X >= r.Left - EdgeHitZonePx && pt.X <= r.Right + EdgeHitZonePx;
+            int zone = _edgeHitZone;
+            bool nearLeft = Math.Abs(pt.X - r.Left) <= zone && pt.Y >= r.Top - zone && pt.Y <= r.Bottom + zone;
+            bool nearRight = Math.Abs(pt.X - r.Right) <= zone && pt.Y >= r.Top - zone && pt.Y <= r.Bottom + zone;
+            bool nearTop = Math.Abs(pt.Y - r.Top) <= zone && pt.X >= r.Left - zone && pt.X <= r.Right + zone;
+            bool nearBottom = Math.Abs(pt.Y - r.Bottom) <= zone && pt.X >= r.Left - zone && pt.X <= r.Right + zone;
 
             if (nearTop && nearLeft) return AspectRatioSizer.WMSZ_TOPLEFT;
             if (nearTop && nearRight) return AspectRatioSizer.WMSZ_TOPRIGHT;

@@ -71,7 +71,27 @@ public sealed class Win2DSwapChainRenderer : IDisposable
     public float ContentOpacity
     {
         get => Volatile.Read(ref _contentOpacity);
-        set => Volatile.Write(ref _contentOpacity, Math.Clamp(value, 0.2f, 1.0f));
+        set
+        {
+            float clamped = Math.Clamp(value, 0.2f, 1.0f);
+            Volatile.Write(ref _contentOpacity, clamped);
+
+            // Re-present cached last frame immediately so adjusting opacity updates static/paused views in real time.
+            lock (_sync)
+            {
+                if (!_isDisposed && _swapChain is not null && _lastFrame is not null && _lastFrameSize.Width > 0 && _lastFrameSize.Height > 0)
+                {
+                    try
+                    {
+                        DrawAndPresentLocked(_lastFrame, _lastFrameSize);
+                    }
+                    catch
+                    {
+                        // Ignore transient redraw error.
+                    }
+                }
+            }
+        }
     }
 
     /// <summary>

@@ -43,13 +43,25 @@
                             <ColumnDefinition Width="180" />
                         </Grid.ColumnDefinitions>
                         <TextBlock Text="默认帧率" VerticalAlignment="Center" />
-                        <ComboBox x:Name="FpsCombo" Grid.Column="1" HorizontalAlignment="Stretch">
+                        <ComboBox x:Name="FpsCombo" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="OnFpsComboSelectionChanged">
+                            <ComboBoxItem Content="同步源窗口（帧同步）" Tag="0" />
                             <ComboBoxItem Content="1 fps" Tag="1" />
                             <ComboBoxItem Content="5 fps" Tag="5" />
                             <ComboBoxItem Content="15 fps" Tag="15" />
                             <ComboBoxItem Content="30 fps" Tag="30" />
                             <ComboBoxItem Content="60 fps" Tag="60" />
+                            <ComboBoxItem Content="120 fps" Tag="120" />
+                            <ComboBoxItem Content="自定义..." Tag="custom" />
                         </ComboBox>
+                    </Grid>
+
+                    <Grid x:Name="CustomFpsRow" Visibility="Collapsed">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="180" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="自定义帧率 (1-240 fps)" VerticalAlignment="Center" />
+                        <TextBox x:Name="CustomFpsTextBox" Grid.Column="1" PlaceholderText="例如 24 / 90 / 144" />
                     </Grid>
 
                     <StackPanel Spacing="4">

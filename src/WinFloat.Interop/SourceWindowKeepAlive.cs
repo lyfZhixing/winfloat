@@ -129,13 +129,22 @@ public sealed class SourceWindowKeepAlive : IDisposable
                 origRect = placement.rcNormalPosition;
             }
 
-            int virtualRight = NativeMethods.GetSystemMetrics(NativeMethods.SM_XVIRTUALSCREEN)
-                             + NativeMethods.GetSystemMetrics(NativeMethods.SM_CXVIRTUALSCREEN);
-            int targetX = virtualRight - 1;
-            int targetY = Math.Max(0, NativeMethods.GetSystemMetrics(NativeMethods.SM_YVIRTUALSCREEN));
-
             int origWidth = Math.Max(1, origRect.Width);
             int origHeight = Math.Max(1, origRect.Height);
+
+            // Standard Win32/WinUI3/Electron windows (e.g. Notepad, VS Code) have an invisible ~7px DWM left border
+            // in GetWindowRect. Offset targetX by that inset so at least 2px of the visible extended frame stays
+            // on-screen; otherwise Chromium occlusion tracking and WinUI 3/DWM suspend rendering until restored.
+            int leftBorderInset = 0;
+            if (Win32WindowHelper.TryGetExtendedFrameBounds(_targetHwnd, out var origExtRect))
+            {
+                leftBorderInset = Math.Clamp(origExtRect.Left - origRect.Left, 0, Math.Max(0, origWidth / 4));
+            }
+
+            int virtualRight = NativeMethods.GetSystemMetrics(NativeMethods.SM_XVIRTUALSCREEN)
+                             + NativeMethods.GetSystemMetrics(NativeMethods.SM_CXVIRTUALSCREEN);
+            int targetX = virtualRight - leftBorderInset - 2;
+            int targetY = Math.Max(0, NativeMethods.GetSystemMetrics(NativeMethods.SM_YVIRTUALSCREEN));
 
             Guid origDesktopId = TryGetWindowDesktopId(_targetHwnd);
 
@@ -189,6 +198,26 @@ public sealed class SourceWindowKeepAlive : IDisposable
 
                 AppLog.Info($"SourceWindowKeepAlive blocked (likely UIPI) hwnd=0x{_targetHwnd:X}, moved={moved}");
                 return false;
+            }
+
+            // Re-check extended frame bounds after moving (un-maximizing can change DWM border inset)
+            // to guarantee at least 2px of actual visible frame intersects the virtual screen.
+            if (Win32WindowHelper.TryGetExtendedFrameBounds(_targetHwnd, out var afterExtRect) &&
+                afterExtRect.Left > virtualRight - 2)
+            {
+                int nudge = afterExtRect.Left - (virtualRight - 2);
+                if (nudge > 0 && nudge <= 64)
+                {
+                    targetX -= nudge;
+                    NativeMethods.SetWindowPos(
+                        _targetHwnd,
+                        NativeMethods.HWND_TOPMOST,
+                        targetX,
+                        targetY,
+                        origWidth,
+                        origHeight,
+                        NativeMethods.SWP_NOACTIVATE);
+                }
             }
 
             // Hide taskbar button via ITaskbarList as well.

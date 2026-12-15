@@ -150,6 +150,9 @@ public static partial class NativeMethods
     public const int SM_CXVIRTUALSCREEN = 78;
     public const int SM_CYVIRTUALSCREEN = 79;
 
+    public const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
+    public const int MDT_EFFECTIVE_DPI = 0;
+
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT
     {
@@ -540,6 +543,48 @@ public static partial class NativeMethods
 
     [LibraryImport("user32.dll", EntryPoint = "MapVirtualKeyW")]
     public static partial uint MapVirtualKeyW(uint uCode, uint uMapType);
+
+    [LibraryImport("user32.dll")]
+    public static partial uint GetDpiForWindow(nint hwnd);
+
+    [LibraryImport("user32.dll")]
+    public static partial uint GetDpiForSystem();
+
+    [LibraryImport("user32.dll")]
+    public static partial nint MonitorFromPoint(POINT pt, uint dwFlags);
+
+    [LibraryImport("shcore.dll")]
+    public static partial int GetDpiForMonitor(nint hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    public static double GetDpiScaleForWindow(nint hwnd)
+    {
+        uint dpi = hwnd != 0 ? GetDpiForWindow(hwnd) : 0;
+        if (dpi == 0)
+        {
+            dpi = GetDpiForSystem();
+        }
+
+        return dpi > 0 ? Math.Clamp(dpi / 96.0, 1.0, 4.0) : 1.0;
+    }
+
+    public static double GetDpiScaleForPoint(POINT pt)
+    {
+        try
+        {
+            nint hMonitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            if (hMonitor != 0 && GetDpiForMonitor(hMonitor, MDT_EFFECTIVE_DPI, out uint dpiX, out _) == 0 && dpiX > 0)
+            {
+                return Math.Clamp(dpiX / 96.0, 1.0, 4.0);
+            }
+        }
+        catch
+        {
+            // Fall back to system DPI on older systems.
+        }
+
+        uint sysDpi = GetDpiForSystem();
+        return sysDpi > 0 ? Math.Clamp(sysDpi / 96.0, 1.0, 4.0) : 1.0;
+    }
 
     [LibraryImport("dwmapi.dll")]
     public static partial int DwmSetWindowAttribute(

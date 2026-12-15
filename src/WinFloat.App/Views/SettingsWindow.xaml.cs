@@ -93,7 +93,7 @@ public sealed partial class SettingsWindow : Window
     private void LoadValues()
     {
         SelectComboByTag(ThemeCombo, _current.Theme);
-        SelectComboByTag(FpsCombo, _current.Defaults.TargetFps.ToString());
+        LoadFpsValue(_current.Defaults.TargetFps);
         SelectComboByTag(CornerCombo, _current.Defaults.CornerRadius.ToString());
 
         RootGrid.RequestedTheme = _current.Theme switch
@@ -133,6 +133,40 @@ public sealed partial class SettingsWindow : Window
         }
     }
 
+    private void LoadFpsValue(int targetFps)
+    {
+        int normalized = targetFps <= 0 ? 0 : Math.Clamp(targetFps, 1, 240);
+        string tag = normalized.ToString();
+        foreach (var item in FpsCombo.Items)
+        {
+            if (item is ComboBoxItem cbi && string.Equals(cbi.Tag?.ToString(), tag, StringComparison.OrdinalIgnoreCase))
+            {
+                FpsCombo.SelectedItem = cbi;
+                CustomFpsRow.Visibility = Visibility.Collapsed;
+                return;
+            }
+        }
+
+        SelectComboByTag(FpsCombo, "custom");
+        CustomFpsTextBox.Text = normalized.ToString();
+        CustomFpsRow.Visibility = Visibility.Visible;
+    }
+
+    private void OnFpsComboSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (CustomFpsRow is null)
+        {
+            return;
+        }
+
+        bool isCustom = string.Equals((FpsCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString(), "custom", StringComparison.OrdinalIgnoreCase);
+        CustomFpsRow.Visibility = isCustom ? Visibility.Visible : Visibility.Collapsed;
+        if (isCustom && string.IsNullOrWhiteSpace(CustomFpsTextBox.Text))
+        {
+            CustomFpsTextBox.Text = (_current.Defaults.TargetFps > 0 ? _current.Defaults.TargetFps : 60).ToString();
+        }
+    }
+
     private void OnOpacityChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
         if (OpacityLabel is not null)
@@ -154,6 +188,24 @@ public sealed partial class SettingsWindow : Window
             return;
         }
 
+        int targetFps = 15;
+        string? fpsTag = (FpsCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString();
+        if (string.Equals(fpsTag, "custom", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!int.TryParse(CustomFpsTextBox.Text.Trim(), out int customFps) || customFps < 1 || customFps > 240)
+            {
+                SettingsErrorText.Text = "自定义帧率必须是 1 ~ 240 之间的整数。";
+                SettingsErrorText.Visibility = Visibility.Visible;
+                return;
+            }
+
+            targetFps = customFps;
+        }
+        else if (int.TryParse(fpsTag, out int presetFps))
+        {
+            targetFps = presetFps;
+        }
+
         var updated = new AppSettings
         {
             Version = _current.Version,
@@ -161,7 +213,7 @@ public sealed partial class SettingsWindow : Window
             LaunchAtStartup = StartupToggle.IsOn,
             Defaults = new FloatingViewOptions
             {
-                TargetFps = int.TryParse((FpsCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString(), out int fps) ? fps : 15,
+                TargetFps = targetFps,
                 ContentOpacity = (float)(OpacitySlider.Value / 100.0),
                 CornerRadius = int.TryParse((CornerCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString(), out int radius) ? radius : 10,
                 IsAlwaysOnTop = TopMostToggle.IsOn,
