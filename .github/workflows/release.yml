@@ -80,7 +80,7 @@ jobs:
 
           # 1. Push commit & tag to Gitee mirror
           $basic = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("${owner}:$($env:GITEE_TOKEN)"))
-          git -c "http.https://gitee.com/.extraHeader=Authorization: Basic $basic" push "https://gitee.com/$owner/$repo.git" "HEAD:refs/heads/main" --force-with-lease
+          git -c "http.https://gitee.com/.extraHeader=Authorization: Basic $basic" push "https://gitee.com/$owner/$repo.git" "HEAD:refs/heads/main" --force
           git -c "http.https://gitee.com/.extraHeader=Authorization: Basic $basic" push "https://gitee.com/$owner/$repo.git" "refs/tags/$tag" --force
 
           # 2. Create or fetch Gitee Release for this tag
@@ -98,8 +98,14 @@ jobs:
           $relId = $null
           try {
             $existing = Invoke-RestMethod "https://gitee.com/api/v5/repos/$owner/$repo/releases/tags/$tag?access_token=$($env:GITEE_TOKEN)"
-            $relId = $existing.id
+            if ($existing -and $existing.id) {
+              $relId = $existing.id
+            }
           } catch {
+            # Gitee returns 404 (or 200 with null body) when the release does not exist yet.
+          }
+
+          if (-not $relId) {
             $relBody = @{
               access_token = $env:GITEE_TOKEN
               tag_name = $tag
@@ -112,9 +118,11 @@ jobs:
             $relId = $created.id
           }
 
-          # 3. Upload standalone zip asset to Gitee Release
-          if ($relId) {
-            curl.exe -fsSL -X POST "https://gitee.com/api/v5/repos/$owner/$repo/releases/$relId/attach_files" `
-              -F "access_token=$($env:GITEE_TOKEN)" `
-              -F "file=@$zipPath"
+          if (-not $relId) {
+            throw "Failed to create or fetch Gitee release for $tag"
           }
+
+          # 3. Upload standalone zip asset to Gitee Release
+          curl.exe -fsSL -X POST "https://gitee.com/api/v5/repos/$owner/$repo/releases/$relId/attach_files" `
+            -F "access_token=$($env:GITEE_TOKEN)" `
+            -F "file=@$zipPath"
