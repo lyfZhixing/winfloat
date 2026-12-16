@@ -28,8 +28,12 @@ public sealed class TrayHost : IDisposable
     private MenuFlyoutItem? _newSelectionItem;
     private MenuFlyoutItem? _toggleVisibilityItem;
     private MenuFlyoutSubItem? _activeViewsSubMenu;
+    private MenuFlyoutItem? _settingsItem;
+    private MenuFlyoutItem? _checkUpdateItem;
     private ToggleMenuFlyoutItem? _startupItem;
+    private MenuFlyoutItem? _exitItem;
     private SettingsWindow? _settingsWindow;
+    private LanguagePickerWindow? _languagePickerWindow;
     private (int X, int Y)? _lastWindowPosition;
 
     public TrayHost(FloatingSessionManager sessionManager, Action onExit)
@@ -44,23 +48,28 @@ public sealed class TrayHost : IDisposable
         // Recover any source windows left anchored off-screen after an unexpected crash.
         SourceWindowKeepAlive.RestoreOrphanedWindows();
 
+        // Initialize UI language from saved settings or system culture before building UI controls.
+        bool needsFirstRunLanguagePick = string.IsNullOrWhiteSpace(_sessionManager.Settings.Language);
+        LocalizationService.SetLanguage(needsFirstRunLanguagePick
+            ? LocalizationService.DetectSystemLanguage()
+            : _sessionManager.Settings.Language);
+
         _newSelectionItem = new MenuFlyoutItem { Command = CreateCommand(StartSelection) };
 
         _toggleVisibilityItem = new MenuFlyoutItem { Command = CreateCommand(ToggleAllVisibility) };
 
-        _activeViewsSubMenu = new MenuFlyoutSubItem { Text = "当前悬浮视图" };
+        _activeViewsSubMenu = new MenuFlyoutSubItem();
 
-        var settingsItem = new MenuFlyoutItem { Text = "偏好设置...", Command = CreateCommand(OpenSettings) };
-        var checkUpdateItem = new MenuFlyoutItem { Text = "检查更新...", Command = CreateCommand(OpenSettingsAndCheckUpdate) };
+        _settingsItem = new MenuFlyoutItem { Command = CreateCommand(OpenSettings) };
+        _checkUpdateItem = new MenuFlyoutItem { Command = CreateCommand(OpenSettingsAndCheckUpdate) };
 
         _startupItem = new ToggleMenuFlyoutItem
         {
-            Text = "开机自启",
             IsChecked = _sessionManager.Settings.LaunchAtStartup || StartupHelper.IsEnabled(),
             Command = CreateCommand(ToggleStartup)
         };
 
-        var exitItem = new MenuFlyoutItem { Text = "退出 WinFloat", Command = CreateCommand(_onExit) };
+        _exitItem = new MenuFlyoutItem { Command = CreateCommand(_onExit) };
 
         var menu = new MenuFlyout();
         menu.Opening += (_, _) => UpdateMenuState();
@@ -69,10 +78,10 @@ public sealed class TrayHost : IDisposable
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(_activeViewsSubMenu);
         menu.Items.Add(new MenuFlyoutSeparator());
-        menu.Items.Add(settingsItem);
-        menu.Items.Add(checkUpdateItem);
+        menu.Items.Add(_settingsItem);
+        menu.Items.Add(_checkUpdateItem);
         menu.Items.Add(_startupItem);
-        menu.Items.Add(exitItem);
+        menu.Items.Add(_exitItem);
 
         // Register hotkeys first so they always work even if the shell tray icon needs a retry.
         RegisterHotkeys();
@@ -94,6 +103,33 @@ public sealed class TrayHost : IDisposable
         };
 
         TryCreateTrayIcon(attempt: 1);
+
+        if (needsFirstRunLanguagePick)
+        {
+            ShowFirstRunLanguagePicker();
+        }
+    }
+
+    private void ShowFirstRunLanguagePicker()
+    {
+        if (_languagePickerWindow is not null)
+        {
+            _languagePickerWindow.Activate();
+            return;
+        }
+
+        _languagePickerWindow = new LanguagePickerWindow(
+            _sessionManager.Settings.Theme,
+            selectedCode =>
+            {
+                var settings = _sessionManager.Settings;
+                settings.Language = LocalizationService.NormalizeLanguage(selectedCode);
+                _sessionManager.SaveSettings(settings);
+                LocalizationService.SetLanguage(settings.Language);
+                UpdateMenuState();
+            });
+        _languagePickerWindow.Closed += (_, _) => _languagePickerWindow = null;
+        _languagePickerWindow.Activate();
     }
 
     private void TryCreateTrayIcon(int attempt)
@@ -271,20 +307,41 @@ public sealed class TrayHost : IDisposable
 
         if (_newSelectionItem is not null)
         {
-            _newSelectionItem.Text = $"新建悬浮视图... ({hotkeys.StartSelection})";
+            _newSelectionItem.Text = LocalizationService.Format("Tray.NewSelection", hotkeys.StartSelection);
         }
 
         if (_toggleVisibilityItem is not null)
         {
             _toggleVisibilityItem.IsEnabled = _windows.Count > 0;
             _toggleVisibilityItem.Text = _sessionManager.AllHidden
-                ? $"显示全部悬浮窗 ({hotkeys.ToggleAllVisibility})"
-                : $"隐藏全部悬浮窗 ({hotkeys.ToggleAllVisibility})";
+                ? LocalizationService.Format("Tray.ShowAll", hotkeys.ToggleAllVisibility)
+                : LocalizationService.Format("Tray.HideAll", hotkeys.ToggleAllVisibility);
+        }
+
+        if (_activeViewsSubMenu is not null)
+        {
+            _activeViewsSubMenu.Text = LocalizationService.Get("Tray.ActiveViews");
+        }
+
+        if (_settingsItem is not null)
+        {
+            _settingsItem.Text = LocalizationService.Get("Tray.Settings");
+        }
+
+        if (_checkUpdateItem is not null)
+        {
+            _checkUpdateItem.Text = LocalizationService.Get("Tray.CheckUpdate");
         }
 
         if (_startupItem is not null)
         {
+            _startupItem.Text = LocalizationService.Get("Tray.Startup");
             _startupItem.IsChecked = _sessionManager.Settings.LaunchAtStartup || StartupHelper.IsEnabled();
+        }
+
+        if (_exitItem is not null)
+        {
+            _exitItem.Text = LocalizationService.Get("Tray.Exit");
         }
 
         PopulateActiveViewsMenu();
@@ -301,7 +358,7 @@ public sealed class TrayHost : IDisposable
 
         if (_sessionManager.Sessions.Count == 0)
         {
-            _activeViewsSubMenu.Items.Add(new MenuFlyoutItem { Text = "暂无活跃视图", IsEnabled = false });
+            _activeViewsSubMenu.Items.Add(new MenuFlyoutItem { Text = LocalizationService.Get("Tray.NoActiveViews"), IsEnabled = false });
             return;
         }
 
@@ -309,7 +366,7 @@ public sealed class TrayHost : IDisposable
         {
             var captured = session;
             string title = string.IsNullOrWhiteSpace(captured.Selection.SourceTitle)
-                ? "未命名窗口"
+                ? LocalizationService.Get("Tray.UntitledWindow")
                 : captured.Selection.SourceTitle;
             if (title.Length > 34)
             {
@@ -318,11 +375,11 @@ public sealed class TrayHost : IDisposable
 
             string badge = captured.SourceState switch
             {
-                SourceState.Minimized => " [最小化]",
-                SourceState.Closed => " [已关闭]",
-                SourceState.AccessDenied => " [权限不足]",
-                _ when captured.Options.IsPaused => " [已暂停]",
-                _ when !captured.IsVisible => " [已隐藏]",
+                SourceState.Minimized => LocalizationService.Get("Tray.Badge.Minimized"),
+                SourceState.Closed => LocalizationService.Get("Tray.Badge.Closed"),
+                SourceState.AccessDenied => LocalizationService.Get("Tray.Badge.AccessDenied"),
+                _ when captured.Options.IsPaused => LocalizationService.Get("Tray.Badge.Paused"),
+                _ when !captured.IsVisible => LocalizationService.Get("Tray.Badge.Hidden"),
                 _ => string.Empty
             };
 
@@ -330,7 +387,7 @@ public sealed class TrayHost : IDisposable
 
             var toggleItem = new MenuFlyoutItem
             {
-                Text = captured.IsVisible ? "隐藏" : "显示",
+                Text = captured.IsVisible ? LocalizationService.Get("Tray.Hide") : LocalizationService.Get("Tray.Show"),
                 Command = CreateCommand(() =>
                 {
                     captured.IsVisible = !captured.IsVisible;
@@ -345,7 +402,7 @@ public sealed class TrayHost : IDisposable
 
             var jumpItem = new MenuFlyoutItem
             {
-                Text = "跳回源窗口",
+                Text = LocalizationService.Get("Tray.JumpToSource"),
                 Command = CreateCommand(() =>
                 {
                     if (_windows.TryGetValue(captured.Id, out var win))
@@ -361,7 +418,7 @@ public sealed class TrayHost : IDisposable
 
             var closeItem = new MenuFlyoutItem
             {
-                Text = "关闭",
+                Text = LocalizationService.Get("Tray.Close"),
                 Command = CreateCommand(() =>
                 {
                     if (_windows.TryGetValue(captured.Id, out var win))
@@ -404,11 +461,13 @@ public sealed class TrayHost : IDisposable
     private void ApplyUpdatedSettings(AppSettings updated)
     {
         _sessionManager.SaveSettings(updated);
+        LocalizationService.SetLanguage(updated.Language);
         RegisterHotkeys();
 
         foreach (var window in _windows.Values)
         {
             window.ApplyTheme(updated.Theme);
+            window.ApplyLocalization();
         }
 
         UpdateMenuState();
@@ -460,6 +519,9 @@ public sealed class TrayHost : IDisposable
 
         _settingsWindow?.Close();
         _settingsWindow = null;
+
+        _languagePickerWindow?.Close();
+        _languagePickerWindow = null;
 
         CloseAllWindows();
         _taskbarIcon?.Dispose();

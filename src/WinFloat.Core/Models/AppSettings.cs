@@ -4,6 +4,8 @@ namespace WinFloat.Core.Models;
 public sealed class AppSettings
 {
     public int Version { get; set; } = 1;
+    /// <summary>Selected UI language code (zh-CN, zh-TW, en-US, ja-JP, ko-KR). Null triggers first-run language picker.</summary>
+    public string? Language { get; set; }
     public string Theme { get; set; } = "System";
     public bool LaunchAtStartup { get; set; } = false;
     public FloatingViewOptions Defaults { get; set; } = new();

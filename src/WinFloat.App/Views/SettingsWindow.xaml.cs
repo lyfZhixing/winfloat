@@ -21,6 +21,8 @@ public sealed partial class SettingsWindow : Window
 
     private UpdateCheckResult? _availableUpdate;
     private bool _isUpdating;
+    private bool _isInitializing;
+    private string _previewLanguage;
 
     public SettingsWindow(
         AppSettings current,
@@ -32,19 +34,23 @@ public sealed partial class SettingsWindow : Window
         _onSaved = onSaved;
         _onRequestExitForUpdate = onRequestExitForUpdate;
         _onPositionSaved = onPositionSaved;
+        _previewLanguage = LocalizationService.NormalizeLanguage(current.Language ?? LocalizationService.CurrentLanguage);
 
         InitializeComponent();
         ConfigureInitialSizeAndPosition();
-        CurrentVersionText.Text = $"当前版本: v{GitHubUpdateService.GetCurrentVersion()}";
         Closed += OnWindowClosed;
+
+        _isInitializing = true;
         LoadValues();
+        ApplyLocalization(_previewLanguage);
+        _isInitializing = false;
     }
 
     private void ConfigureInitialSizeAndPosition()
     {
         var workArea = DisplayArea.Primary?.WorkArea ?? new RectInt32(0, 0, 1920, 1080);
         int targetW = Math.Min(540, Math.Max(460, workArea.Width - 64));
-        int targetH = Math.Min(860, Math.Max(600, workArea.Height - 48));
+        int targetH = Math.Min(880, Math.Max(620, workArea.Height - 48));
         AppWindow.Resize(new SizeInt32(targetW, targetH));
 
         int vx = NativeMethods.GetSystemMetrics(NativeMethods.SM_XVIRTUALSCREEN);
@@ -84,7 +90,7 @@ public sealed partial class SettingsWindow : Window
         }
     }
 
-    /// <summary>Triggers an immediate GitHub Release update check (used by the tray menu).</summary>
+    /// <summary>Triggers an immediate GitHub/Gitee Release update check (used by the tray menu).</summary>
     public void TriggerUpdateCheck()
     {
         _ = RunCheckForUpdateAsync();
@@ -92,6 +98,7 @@ public sealed partial class SettingsWindow : Window
 
     private void LoadValues()
     {
+        SelectComboByTag(LanguageCombo, _previewLanguage);
         SelectComboByTag(ThemeCombo, _current.Theme);
         LoadFpsValue(_current.Defaults.TargetFps);
         SelectComboByTag(CornerCombo, _current.Defaults.CornerRadius.ToString());
@@ -107,13 +114,83 @@ public sealed partial class SettingsWindow : Window
 
         double opacityPercent = Math.Clamp(_current.Defaults.ContentOpacity, 0.2f, 1.0f) * 100.0;
         OpacitySlider.Value = opacityPercent;
-        OpacityLabel.Text = $"默认内容透明度: {(int)Math.Round(opacityPercent)}%";
 
         TopMostToggle.IsOn = _current.Defaults.IsAlwaysOnTop;
         AllDesktopsToggle.IsOn = _current.Defaults.ShowOnAllDesktops;
 
         SelectionHotkeyBox.Text = _current.Hotkeys.StartSelection;
         ToggleHotkeyBox.Text = _current.Hotkeys.ToggleAllVisibility;
+    }
+
+    private void ApplyLocalization(string lang)
+    {
+        string G(string key) => LocalizationService.Get(key, lang);
+        string onText = G("Settings.On");
+        string offText = G("Settings.Off");
+
+        Title = G("Settings.WindowTitle");
+        HeadingText.Text = G("Settings.Heading");
+        GeneralSectionText.Text = G("Settings.Section.General");
+        LanguageLabel.Text = G("Settings.Language");
+        ThemeLabel.Text = G("Settings.Theme");
+        ThemeSystemItem.Content = G("Settings.Theme.System");
+        ThemeLightItem.Content = G("Settings.Theme.Light");
+        ThemeDarkItem.Content = G("Settings.Theme.Dark");
+        StartupToggle.Header = G("Settings.Startup");
+        StartupToggle.OnContent = onText;
+        StartupToggle.OffContent = offText;
+
+        DefaultsSectionText.Text = G("Settings.Section.Defaults");
+        DefaultFpsLabel.Text = G("Settings.DefaultFps");
+        FpsSyncItem.Content = G("Settings.Fps.Sync");
+        FpsCustomItem.Content = G("Settings.Fps.Custom");
+        CustomFpsLabel.Text = G("Settings.Fps.CustomLabel");
+        CustomFpsTextBox.PlaceholderText = G("Settings.Fps.CustomPlaceholder");
+
+        int opacityPct = (int)Math.Round(OpacitySlider.Value);
+        OpacityLabel.Text = string.Format(G("Settings.DefaultOpacity"), opacityPct);
+
+        DefaultCornerLabel.Text = G("Settings.DefaultCorner");
+        CornerNoneItem.Content = G("Float.Corner.None");
+        CornerSmallItem.Content = G("Float.Corner.Small");
+        CornerMediumItem.Content = G("Float.Corner.Medium");
+        CornerLargeItem.Content = G("Float.Corner.Large");
+
+        TopMostToggle.Header = G("Settings.DefaultTopMost");
+        TopMostToggle.OnContent = onText;
+        TopMostToggle.OffContent = offText;
+        AllDesktopsToggle.Header = G("Settings.DefaultAllDesktops");
+        AllDesktopsToggle.OnContent = onText;
+        AllDesktopsToggle.OffContent = offText;
+
+        HotkeysSectionText.Text = G("Settings.Section.Hotkeys");
+        SelectionHotkeyBox.Header = G("Settings.Hotkey.Selection");
+        SelectionHotkeyBox.PlaceholderText = G("Settings.Hotkey.SelectionPlaceholder");
+        ToggleHotkeyBox.Header = G("Settings.Hotkey.Toggle");
+        ToggleHotkeyBox.PlaceholderText = G("Settings.Hotkey.TogglePlaceholder");
+
+        UpdatesSectionText.Text = G("Settings.Section.Updates");
+        CurrentVersionText.Text = string.Format(G("Settings.CurrentVersion"), GitHubUpdateService.GetCurrentVersion());
+        CheckUpdateButton.Content = G("Settings.CheckUpdate");
+        InstallUpdateButton.Content = G("Settings.InstallUpdate");
+
+        CancelButton.Content = G("Settings.Cancel");
+        SaveButton.Content = G("Settings.Save");
+    }
+
+    private void OnLanguageComboSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isInitializing)
+        {
+            return;
+        }
+
+        string? tag = (LanguageCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString();
+        if (!string.IsNullOrWhiteSpace(tag))
+        {
+            _previewLanguage = LocalizationService.NormalizeLanguage(tag);
+            ApplyLocalization(_previewLanguage);
+        }
     }
 
     private static void SelectComboByTag(ComboBox combo, string tag)
@@ -171,7 +248,7 @@ public sealed partial class SettingsWindow : Window
     {
         if (OpacityLabel is not null)
         {
-            OpacityLabel.Text = $"默认内容透明度: {(int)Math.Round(e.NewValue)}%";
+            OpacityLabel.Text = string.Format(LocalizationService.Get("Settings.DefaultOpacity", _previewLanguage), (int)Math.Round(e.NewValue));
         }
     }
 
@@ -183,7 +260,7 @@ public sealed partial class SettingsWindow : Window
         if (!GlobalHotkeyService.TryParseHotkey(selHotkey, out _, out _) ||
             !GlobalHotkeyService.TryParseHotkey(togHotkey, out _, out _))
         {
-            SettingsErrorText.Text = "快捷键格式无效，请使用类似 Ctrl+Shift+F 的组合。";
+            SettingsErrorText.Text = LocalizationService.Get("Settings.Error.InvalidHotkey", _previewLanguage);
             SettingsErrorText.Visibility = Visibility.Visible;
             return;
         }
@@ -194,7 +271,7 @@ public sealed partial class SettingsWindow : Window
         {
             if (!int.TryParse(CustomFpsTextBox.Text.Trim(), out int customFps) || customFps < 1 || customFps > 240)
             {
-                SettingsErrorText.Text = "自定义帧率必须是 1 ~ 240 之间的整数。";
+                SettingsErrorText.Text = LocalizationService.Get("Settings.Error.InvalidFps", _previewLanguage);
                 SettingsErrorText.Visibility = Visibility.Visible;
                 return;
             }
@@ -209,6 +286,7 @@ public sealed partial class SettingsWindow : Window
         var updated = new AppSettings
         {
             Version = _current.Version,
+            Language = _previewLanguage,
             Theme = (ThemeCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "System",
             LaunchAtStartup = StartupToggle.IsOn,
             Defaults = new FloatingViewOptions
@@ -257,7 +335,7 @@ public sealed partial class SettingsWindow : Window
         InstallUpdateButton.Visibility = Visibility.Collapsed;
         UpdateProgressBar.Visibility = Visibility.Visible;
         UpdateProgressBar.IsIndeterminate = true;
-        UpdateStatusText.Text = "正在从 Gitee / GitHub 检查最新版本...";
+        UpdateStatusText.Text = LocalizationService.Get("Update.Checking", _previewLanguage);
         UpdateStatusText.Visibility = Visibility.Visible;
 
         try
@@ -268,7 +346,7 @@ public sealed partial class SettingsWindow : Window
 
             if (!result.Succeeded)
             {
-                UpdateStatusText.Text = result.ErrorMessage ?? "检查更新失败，请稍后重试。";
+                UpdateStatusText.Text = result.ErrorMessage ?? LocalizationService.Get("Update.CheckFailed", _previewLanguage);
                 return;
             }
 
@@ -276,13 +354,13 @@ public sealed partial class SettingsWindow : Window
             {
                 _availableUpdate = result;
                 double sizeMb = result.AssetSizeBytes > 0 ? result.AssetSizeBytes / (1024.0 * 1024.0) : 0;
-                string sizeHint = sizeMb > 0 ? $"（{sizeMb:F1} MB · {result.SourceName}）" : $"（{result.SourceName}）";
-                UpdateStatusText.Text = $"发现新版本 v{result.LatestVersion}{sizeHint}，点击右侧按钮下载并替换安装。";
+                string sizeHint = sizeMb > 0 ? $" ({sizeMb:F1} MB · {result.SourceName})" : $" ({result.SourceName})";
+                UpdateStatusText.Text = string.Format(LocalizationService.Get("Update.Found", _previewLanguage), result.LatestVersion, sizeHint);
                 InstallUpdateButton.Visibility = Visibility.Visible;
             }
             else
             {
-                UpdateStatusText.Text = $"当前已是最新版本 (v{result.CurrentVersion} · 已通过 {result.SourceName} 验证)。";
+                UpdateStatusText.Text = string.Format(LocalizationService.Get("Update.UpToDate", _previewLanguage), result.CurrentVersion, result.SourceName);
             }
         }
         catch (OperationCanceledException)
@@ -309,7 +387,7 @@ public sealed partial class SettingsWindow : Window
         UpdateProgressBar.IsIndeterminate = false;
         UpdateProgressBar.Value = 0;
         UpdateProgressBar.Visibility = Visibility.Visible;
-        UpdateStatusText.Text = $"正在下载 {_availableUpdate.AssetName}...";
+        UpdateStatusText.Text = string.Format(LocalizationService.Get("Update.DownloadingAsset", _previewLanguage), _availableUpdate.AssetName);
 
         try
         {
@@ -318,8 +396,8 @@ public sealed partial class SettingsWindow : Window
                 int pct = (int)Math.Round(p * 100.0);
                 UpdateProgressBar.Value = pct;
                 UpdateStatusText.Text = pct < 96
-                    ? $"正在下载更新包... {pct}%"
-                    : "正在解压并准备替换重启...";
+                    ? string.Format(LocalizationService.Get("Update.DownloadingPercent", _previewLanguage), pct)
+                    : LocalizationService.Get("Update.Extracting", _previewLanguage);
             });
 
             await _updateService.DownloadAndInstallAsync(
@@ -336,7 +414,7 @@ public sealed partial class SettingsWindow : Window
         {
             AppLog.Error("Install update failed", ex);
             UpdateProgressBar.Visibility = Visibility.Collapsed;
-            UpdateStatusText.Text = $"下载或安装失败：{ex.Message}";
+            UpdateStatusText.Text = string.Format(LocalizationService.Get("Update.InstallFailed", _previewLanguage), ex.Message);
             _isUpdating = false;
             CheckUpdateButton.IsEnabled = true;
             InstallUpdateButton.IsEnabled = true;

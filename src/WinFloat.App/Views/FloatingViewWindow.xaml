@@ -18,29 +18,29 @@
 
         <Grid.ContextFlyout>
             <MenuFlyout x:Name="RootContextMenu" Opened="OnFlyoutOpened" Closed="OnFlyoutClosed">
-                <MenuFlyoutItem Text="跳转到源窗口" Click="OnJumpToSourceClick">
+                <MenuFlyoutItem x:Name="JumpToSourceMenuItem" Text="跳转到源窗口" Click="OnJumpToSourceClick">
                     <MenuFlyoutItem.Icon>
                         <FontIcon Glyph="&#xE8A7;" />
                     </MenuFlyoutItem.Icon>
                 </MenuFlyoutItem>
                 <ToggleMenuFlyoutItem x:Name="KeepAliveMenuItem" Text="后台保活（收纳源窗口）" Click="OnKeepAliveMenuClick" />
                 <ToggleMenuFlyoutItem x:Name="InteractMenuItem" Text="交互模式（转发键鼠输入）" Click="OnInteractMenuClick" />
-                <MenuFlyoutItem Text="重置为 1:1 尺寸" Click="OnResetSizeClick">
+                <MenuFlyoutItem x:Name="ResetSizeMenuItem" Text="重置为 1:1 尺寸" Click="OnResetSizeClick">
                     <MenuFlyoutItem.Icon>
                         <FontIcon Glyph="&#xE740;" />
                     </MenuFlyoutItem.Icon>
                 </MenuFlyoutItem>
-                <MenuFlyoutSubItem Text="圆角大小">
+                <MenuFlyoutSubItem x:Name="CornerRadiusSubItem" Text="圆角大小">
                     <MenuFlyoutSubItem.Icon>
                         <FontIcon Glyph="&#xE7C8;" />
                     </MenuFlyoutSubItem.Icon>
-                    <MenuFlyoutItem Text="无 (0px)" Tag="0" Click="OnCornerRadiusSelected" />
-                    <MenuFlyoutItem Text="小 (6px)" Tag="6" Click="OnCornerRadiusSelected" />
-                    <MenuFlyoutItem Text="中 (10px)" Tag="10" Click="OnCornerRadiusSelected" />
-                    <MenuFlyoutItem Text="大 (16px)" Tag="16" Click="OnCornerRadiusSelected" />
+                    <MenuFlyoutItem x:Name="CornerNoneMenuItem" Text="无 (0px)" Tag="0" Click="OnCornerRadiusSelected" />
+                    <MenuFlyoutItem x:Name="CornerSmallMenuItem" Text="小 (6px)" Tag="6" Click="OnCornerRadiusSelected" />
+                    <MenuFlyoutItem x:Name="CornerMediumMenuItem" Text="中 (10px)" Tag="10" Click="OnCornerRadiusSelected" />
+                    <MenuFlyoutItem x:Name="CornerLargeMenuItem" Text="大 (16px)" Tag="16" Click="OnCornerRadiusSelected" />
                 </MenuFlyoutSubItem>
                 <MenuFlyoutSeparator />
-                <MenuFlyoutItem Text="关闭当前悬浮窗" Click="OnCloseClick">
+                <MenuFlyoutItem x:Name="CloseCurrentMenuItem" Text="关闭当前悬浮窗" Click="OnCloseClick">
                     <MenuFlyoutItem.Icon>
                         <FontIcon Glyph="&#xE711;" />
                     </MenuFlyoutItem.Icon>
@@ -134,7 +134,7 @@
                         <Button.Flyout>
                             <Flyout x:Name="FpsFlyout" Opened="OnFpsFlyoutOpened" Closed="OnFlyoutClosed">
                                 <StackPanel Width="192" Spacing="6">
-                                    <TextBlock Text="渲染帧率" FontSize="12" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="FpsFlyoutTitle" Text="渲染帧率" FontSize="12" FontWeight="SemiBold" />
                                     <Button
                                         x:Name="FpsSyncPresetButton"
                                         HorizontalAlignment="Stretch"
@@ -171,6 +171,7 @@
                                             FontSize="12"
                                             KeyDown="OnCustomFpsBoxKeyDown" />
                                         <Button
+                                            x:Name="ApplyCustomFpsButton"
                                             Grid.Column="1"
                                             Content="应用"
                                             FontSize="12"
@@ -184,6 +185,7 @@
 
                     <!-- 3. Content Opacity -->
                     <Button
+                        x:Name="OpacityButton"
                         Width="26"
                         Height="26"
                         Padding="0"
@@ -249,8 +251,9 @@
                         <FontIcon Glyph="&#xE962;" FontSize="11" />
                     </ToggleButton>
 
-                    <!-- 6. Close -->
+                    <!-- 8. Close -->
                     <Button
+                        x:Name="CloseButton"
                         Width="26"
                         Height="26"
                         Padding="0"
@@ -342,6 +345,7 @@
             BorderThickness="1"
             Visibility="Collapsed">
             <TextBlock
+                x:Name="AccessDeniedText"
                 FontSize="12"
                 TextWrapping="Wrap"
                 TextAlignment="Center"

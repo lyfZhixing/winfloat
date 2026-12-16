@@ -1084,7 +1084,7 @@ public sealed class RegionPickerOverlay
             UpdateDpiScaleForRect(r);
             string ratioLabel = FormatAspectRatio(r.Width, r.Height);
             _infoText = _lock16x9
-                ? $"{r.Width} × {r.Height}  ({ratioLabel} · 已锁定)"
+                ? $"{r.Width} × {r.Height}  ({ratioLabel} · {LocalizationService.Get("Picker.Locked")})"
                 : $"{r.Width} × {r.Height}  ({ratioLabel})";
 
             int hudW = Scale(_lock16x9 ? 236 : 186);
@@ -1151,7 +1151,13 @@ public sealed class RegionPickerOverlay
             NativeMethods.SetBkMode(hdc, NativeMethods.TRANSPARENT);
             NativeMethods.SetTextColor(hdc, WhiteColorRef);
 
-            string[] labels = [_lock16x9 ? "16:9 ✓" : "16:9", "重选", "取消", "✓ 确认"];
+            string[] labels =
+            [
+                _lock16x9 ? "16:9 ✓" : "16:9",
+                LocalizationService.Get("Picker.Reselect"),
+                LocalizationService.Get("Picker.Cancel"),
+                LocalizationService.Get("Picker.Confirm")
+            ];
             for (int i = 0; i < 4; i++)
             {
                 var br = _toolbarButtonLocalRects[i];

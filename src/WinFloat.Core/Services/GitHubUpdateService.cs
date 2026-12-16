@@ -64,7 +64,7 @@ public sealed class GitHubUpdateService
     {
         string current = GetCurrentVersion();
 
-        var giteeTask = TryQueryProviderAsync("Gitee 加速源", GiteeReleasesApiUrl, ct);
+        var giteeTask = TryQueryProviderAsync(LocalizationService.Get("Update.Source.Gitee"), GiteeReleasesApiUrl, ct);
         var githubTask = TryQueryProviderAsync("GitHub", GitHubReleasesApiUrl, ct);
 
         await Task.WhenAll(giteeTask, githubTask);
@@ -102,7 +102,8 @@ public sealed class GitHubUpdateService
 
         if (primary is null)
         {
-            string combinedErr = $"无法连接更新服务器（Gitee: {giteeErr ?? "无可用包"}；GitHub: {githubErr ?? "无可用包"}）。";
+            string noPkg = LocalizationService.Get("Update.Error.NoPackage");
+            string combinedErr = LocalizationService.Format("Update.Error.NoConnection", giteeErr ?? noPkg, githubErr ?? noPkg);
             AppLog.Error($"CheckForUpdateAsync failed: {combinedErr}");
             return new UpdateCheckResult(false, false, current, current, string.Empty, null, null, null, 0, string.Empty, null, combinedErr);
         }
@@ -168,7 +169,7 @@ public sealed class GitHubUpdateService
             var foundExe = Directory.GetFiles(extractDir, "WinFloat.App.exe", SearchOption.AllDirectories).FirstOrDefault();
             if (foundExe is null)
             {
-                throw new InvalidOperationException("更新包中未找到 WinFloat.App.exe。");
+                throw new InvalidOperationException(LocalizationService.Get("Update.Error.MissingExe"));
             }
 
             sourceDir = Path.GetDirectoryName(foundExe)!;
@@ -241,7 +242,7 @@ public sealed class GitHubUpdateService
             using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: timeoutCts.Token);
             if (doc.RootElement.ValueKind != JsonValueKind.Array)
             {
-                return (null, "响应格式无效");
+                return (null, LocalizationService.Get("Update.Error.InvalidResponse"));
             }
 
             ReleaseCandidate? newest = null;
@@ -303,11 +304,11 @@ public sealed class GitHubUpdateService
                 }
             }
 
-            return (newest, newest is null ? "未找到压缩包" : null);
+            return (newest, newest is null ? LocalizationService.Get("Update.Error.NoZip") : null);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            return (null, "请求超时");
+            return (null, LocalizationService.Get("Update.Error.Timeout"));
         }
         catch (Exception ex)
         {

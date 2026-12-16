@@ -9,6 +9,7 @@ using Windows.System;
 using Windows.UI.Core;
 using WinFloat.Core.Abstractions;
 using WinFloat.Core.Models;
+using WinFloat.Core.Services;
 using WinFloat.Interop;
 using WinFloat.Rendering;
 using WinRT.Interop;
@@ -94,7 +95,9 @@ public sealed partial class FloatingViewWindow : Window
 
         double opacityPercent = Math.Clamp(_options.ContentOpacity, 0.2f, 1.0f) * 100.0;
         OpacitySlider.Value = opacityPercent;
-        OpacityLabel.Text = $"内容透明度: {(int)Math.Round(opacityPercent)}%";
+        OpacityLabel.Text = LocalizationService.Format("Float.Opacity.Label", (int)Math.Round(opacityPercent));
+
+        ApplyLocalization();
 
         if (_onCloseAllRequested is not null)
         {
@@ -197,7 +200,7 @@ public sealed partial class FloatingViewWindow : Window
             _isTemporarilyWoken = true;
             SetKeepSourceAlive(false, showToast: false, persistPreference: false);
             Win32WindowHelper.ActivateSourceWindow(_selection.TargetHwnd);
-            ShowToast("已临时唤醒 · 再次双击收回后台", 1400);
+            ShowToast(LocalizationService.Get("Float.Toast.TempWoken"), 1400);
             return;
         }
 
@@ -216,7 +219,7 @@ public sealed partial class FloatingViewWindow : Window
             SetKeepSourceAlive(true, showToast: false, persistPreference: false);
             if (_sourceKeepAlive.IsEnabled)
             {
-                ShowToast("已收回后台保活", 1000);
+                ShowToast(LocalizationService.Get("Float.Toast.Restashed"), 1000);
             }
         }
         else
@@ -234,6 +237,48 @@ public sealed partial class FloatingViewWindow : Window
             "Dark" => ElementTheme.Dark,
             _ => ElementTheme.Default
         };
+    }
+
+    /// <summary>Updates all visible text and tooltips on this floating view to the active UI language.</summary>
+    public void ApplyLocalization()
+    {
+        JumpToSourceMenuItem.Text = LocalizationService.Get("Float.Menu.JumpToSource");
+        KeepAliveMenuItem.Text = LocalizationService.Get("Float.Menu.KeepAlive");
+        InteractMenuItem.Text = LocalizationService.Get("Float.Menu.Interact");
+        ResetSizeMenuItem.Text = LocalizationService.Get("Float.Menu.ResetSize");
+        CornerRadiusSubItem.Text = LocalizationService.Get("Float.Menu.CornerRadius");
+        CornerNoneMenuItem.Text = LocalizationService.Get("Float.Corner.None");
+        CornerSmallMenuItem.Text = LocalizationService.Get("Float.Corner.Small");
+        CornerMediumMenuItem.Text = LocalizationService.Get("Float.Corner.Medium");
+        CornerLargeMenuItem.Text = LocalizationService.Get("Float.Corner.Large");
+        CloseCurrentMenuItem.Text = LocalizationService.Get("Float.Menu.CloseCurrent");
+        CloseAllMenuItem.Text = LocalizationService.Get("Float.Menu.CloseAll");
+
+        ToolTipService.SetToolTip(TitleText, LocalizationService.Get("Float.Tip.TitleDoubleTap"));
+        ToolTipService.SetToolTip(PauseButton, LocalizationService.Get("Float.Tip.Pause"));
+        ToolTipService.SetToolTip(FpsButton, LocalizationService.Get("Float.Tip.Fps"));
+        ToolTipService.SetToolTip(OpacityButton, LocalizationService.Get("Float.Tip.Opacity"));
+        ToolTipService.SetToolTip(TopMostButton, LocalizationService.Get("Float.Tip.TopMost"));
+        ToolTipService.SetToolTip(AllDesktopsButton, LocalizationService.Get("Float.Tip.AllDesktops"));
+        ToolTipService.SetToolTip(KeepAliveButton, LocalizationService.Get("Float.Tip.KeepAlive"));
+        ToolTipService.SetToolTip(InteractButton, LocalizationService.Get("Float.Tip.Interact"));
+        ToolTipService.SetToolTip(CloseButton, LocalizationService.Get("Float.Tip.Close"));
+        ToolTipService.SetToolTip(StatusBadgeCloseButton, LocalizationService.Get("Float.Tip.Close"));
+
+        FpsFlyoutTitle.Text = LocalizationService.Get("Float.Fps.Title");
+        FpsSyncPresetButton.Content = LocalizationService.Get("Float.Fps.SyncButton");
+        CustomFpsBox.PlaceholderText = LocalizationService.Get("Float.Fps.CustomPlaceholder");
+        ApplyCustomFpsButton.Content = LocalizationService.Get("Float.Fps.Apply");
+        FpsButton.Content = FormatFpsLabel(_options.TargetFps);
+
+        int percent = (int)Math.Round(Math.Clamp(_options.ContentOpacity, 0.2f, 1.0f) * 100.0);
+        OpacityLabel.Text = LocalizationService.Format("Float.Opacity.Label", percent);
+        AccessDeniedText.Text = LocalizationService.Get("Float.AccessDenied");
+
+        if (_captureSource is not null)
+        {
+            UpdateStatusBadge(_captureSource.State);
+        }
     }
 
     private void OnWindowActivated(object sender, Microsoft.UI.Xaml.WindowActivatedEventArgs args)
@@ -392,7 +437,7 @@ public sealed partial class FloatingViewWindow : Window
 
         if (_options.IsPaused && state == SourceState.Active)
         {
-            StatusBadgeText.Text = "PAUSED";
+            StatusBadgeText.Text = LocalizationService.Get("Float.Badge.Paused");
             StatusBadge.Visibility = Visibility.Visible;
             KeepAliveHintPill.Visibility = Visibility.Collapsed;
             return;
@@ -401,12 +446,12 @@ public sealed partial class FloatingViewWindow : Window
         switch (state)
         {
             case SourceState.Minimized:
-                StatusBadgeText.Text = "源已最小化 · 点击恢复";
+                StatusBadgeText.Text = LocalizationService.Get("Float.Badge.Minimized");
                 StatusBadge.Visibility = Visibility.Visible;
                 KeepAliveHintPill.Visibility = Visibility.Collapsed;
                 break;
             case SourceState.Closed:
-                StatusBadgeText.Text = "源窗口已关闭";
+                StatusBadgeText.Text = LocalizationService.Get("Float.Badge.Closed");
                 StatusBadgeCloseButton.Visibility = Visibility.Visible;
                 StatusBadge.Visibility = Visibility.Visible;
                 KeepAliveHintPill.Visibility = Visibility.Collapsed;
@@ -423,22 +468,24 @@ public sealed partial class FloatingViewWindow : Window
         if (_isInteractiveMode)
         {
             KeepAliveHintText.Text = _sourceKeepAlive.IsEnabled
-                ? "🖱 交互中 · 拖顶栏移动 / 双击顶栏唤醒"
-                : (_isTemporarilyWoken ? "🖱 交互中 · 双击顶栏收回" : "🖱 交互模式 · 拖顶栏移动");
+                ? LocalizationService.Get("Float.Hint.InteractKeepAlive")
+                : (_isTemporarilyWoken
+                    ? LocalizationService.Get("Float.Hint.InteractWoken")
+                    : LocalizationService.Get("Float.Hint.InteractOnly"));
             KeepAliveHintPill.Visibility = Visibility.Visible;
             KeepAliveHintPill.Opacity = _isToolbarVisible ? 1.0 : 0.0;
             KeepAliveHintPill.IsHitTestVisible = _isToolbarVisible;
         }
         else if (_sourceKeepAlive.IsEnabled)
         {
-            KeepAliveHintText.Text = "⚡ 双击唤醒";
+            KeepAliveHintText.Text = LocalizationService.Get("Float.Hint.KeepAlive");
             KeepAliveHintPill.Visibility = Visibility.Visible;
             KeepAliveHintPill.Opacity = _isToolbarVisible ? 1.0 : 0.0;
             KeepAliveHintPill.IsHitTestVisible = _isToolbarVisible;
         }
         else if (_isTemporarilyWoken)
         {
-            KeepAliveHintText.Text = "↩ 双击收回";
+            KeepAliveHintText.Text = LocalizationService.Get("Float.Hint.Woken");
             KeepAliveHintPill.Visibility = Visibility.Visible;
             KeepAliveHintPill.Opacity = _isToolbarVisible ? 1.0 : 0.0;
             KeepAliveHintPill.IsHitTestVisible = _isToolbarVisible;
@@ -480,7 +527,7 @@ public sealed partial class FloatingViewWindow : Window
             OpacitySlider.Value = percent;
         }
 
-        OpacityLabel.Text = $"内容透明度: {percent}%";
+        OpacityLabel.Text = LocalizationService.Format("Float.Opacity.Label", percent);
 
         if (showToast)
         {
@@ -496,7 +543,7 @@ public sealed partial class FloatingViewWindow : Window
         FpsButton.Content = FormatFpsLabel(normalized);
     }
 
-    private static string FormatFpsLabel(int fps) => fps <= 0 ? "同步" : $"{fps}fps";
+    private static string FormatFpsLabel(int fps) => fps <= 0 ? LocalizationService.Get("Float.Fps.SyncShort") : $"{fps}fps";
 
     private int GetScaledResizeGripPx()
         => Math.Max(8, (int)Math.Round(8 * NativeMethods.GetDpiScaleForWindow(_hwnd)));
@@ -842,7 +889,7 @@ public sealed partial class FloatingViewWindow : Window
         if (enabled)
         {
             InteractiveInputSink.Focus(FocusState.Programmatic);
-            ShowToast("交互模式已开启 · 可点击/滚轮/输入", 1400);
+            ShowToast(LocalizationService.Get("Float.Toast.InteractOn"), 1400);
         }
         else
         {
@@ -857,7 +904,7 @@ public sealed partial class FloatingViewWindow : Window
             {
                 _suppressInputSinkTextChanged = false;
             }
-            ShowToast("已返回观察模式", 900);
+            ShowToast(LocalizationService.Get("Float.Toast.InteractOff"), 900);
         }
     }
 
@@ -1048,7 +1095,7 @@ public sealed partial class FloatingViewWindow : Window
                 KeepAliveMenuItem.IsChecked = false;
                 if (showToast)
                 {
-                    ShowToast("源窗口权限更高，无法后台保活", 1400);
+                    ShowToast(LocalizationService.Get("Float.Toast.KeepAliveDenied"), 1400);
                 }
                 return;
             }
@@ -1065,7 +1112,7 @@ public sealed partial class FloatingViewWindow : Window
 
             if (showToast)
             {
-                ShowToast(persistPreference ? "已开启后台保活（已记住此应用）" : "已开启后台保活 · 双击画面可唤醒", 1200);
+                ShowToast(LocalizationService.Get(persistPreference ? "Float.Toast.KeepAliveOnSaved" : "Float.Toast.KeepAliveOn"), 1200);
             }
         }
         else
@@ -1083,7 +1130,7 @@ public sealed partial class FloatingViewWindow : Window
 
             if (showToast)
             {
-                ShowToast(persistPreference ? "已关闭后台保活（已记住此应用）" : "已恢复源窗口", 900);
+                ShowToast(LocalizationService.Get(persistPreference ? "Float.Toast.KeepAliveOffSaved" : "Float.Toast.KeepAliveOff"), 900);
             }
         }
     }
@@ -1123,7 +1170,7 @@ public sealed partial class FloatingViewWindow : Window
         {
             ApplyFps(fps);
             FpsFlyout.Hide();
-            ShowToast(fps <= 0 ? "已切换为源窗口帧同步" : $"帧率已设为 {fps} fps", 800);
+            ShowToast(fps <= 0 ? LocalizationService.Get("Float.Toast.FpsSync") : LocalizationService.Format("Float.Toast.FpsSet", fps), 800);
         }
     }
 
@@ -1147,11 +1194,11 @@ public sealed partial class FloatingViewWindow : Window
         {
             ApplyFps(fps);
             FpsFlyout.Hide();
-            ShowToast($"帧率已设为 {fps} fps", 800);
+            ShowToast(LocalizationService.Format("Float.Toast.FpsSet", fps), 800);
         }
         else
         {
-            ShowToast("请输入 1 ~ 240 之间的整数帧率", 1000);
+            ShowToast(LocalizationService.Get("Float.Toast.FpsInvalid"), 1000);
         }
     }
 

@@ -11,22 +11,37 @@
 
         <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto">
             <StackPanel Spacing="18">
-                <TextBlock Text="偏好设置" FontSize="20" FontWeight="SemiBold" />
+                <TextBlock x:Name="HeadingText" Text="偏好设置" FontSize="20" FontWeight="SemiBold" />
 
                 <!-- General -->
                 <StackPanel Spacing="10">
-                    <TextBlock Text="常规" FontSize="14" FontWeight="SemiBold" />
+                    <TextBlock x:Name="GeneralSectionText" Text="常规" FontSize="14" FontWeight="SemiBold" />
 
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="180" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="主题" VerticalAlignment="Center" />
+                        <TextBlock x:Name="LanguageLabel" Text="界面语言" VerticalAlignment="Center" />
+                        <ComboBox x:Name="LanguageCombo" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="OnLanguageComboSelectionChanged">
+                            <ComboBoxItem Content="简体中文" Tag="zh-CN" />
+                            <ComboBoxItem Content="繁體中文" Tag="zh-TW" />
+                            <ComboBoxItem Content="English" Tag="en-US" />
+                            <ComboBoxItem Content="日本語" Tag="ja-JP" />
+                            <ComboBoxItem Content="한국어" Tag="ko-KR" />
+                        </ComboBox>
+                    </Grid>
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="180" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="ThemeLabel" Text="主题" VerticalAlignment="Center" />
                         <ComboBox x:Name="ThemeCombo" Grid.Column="1" HorizontalAlignment="Stretch">
-                            <ComboBoxItem Content="跟随系统" Tag="System" />
-                            <ComboBoxItem Content="浅色" Tag="Light" />
-                            <ComboBoxItem Content="深色" Tag="Dark" />
+                            <ComboBoxItem x:Name="ThemeSystemItem" Content="跟随系统" Tag="System" />
+                            <ComboBoxItem x:Name="ThemeLightItem" Content="浅色" Tag="Light" />
+                            <ComboBoxItem x:Name="ThemeDarkItem" Content="深色" Tag="Dark" />
                         </ComboBox>
                     </Grid>
 
@@ -35,23 +50,23 @@
 
                 <!-- Default View Options -->
                 <StackPanel Spacing="10">
-                    <TextBlock Text="默认悬浮窗参数" FontSize="14" FontWeight="SemiBold" />
+                    <TextBlock x:Name="DefaultsSectionText" Text="默认悬浮窗参数" FontSize="14" FontWeight="SemiBold" />
 
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="180" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="默认帧率" VerticalAlignment="Center" />
+                        <TextBlock x:Name="DefaultFpsLabel" Text="默认帧率" VerticalAlignment="Center" />
                         <ComboBox x:Name="FpsCombo" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="OnFpsComboSelectionChanged">
-                            <ComboBoxItem Content="同步源窗口（帧同步）" Tag="0" />
+                            <ComboBoxItem x:Name="FpsSyncItem" Content="同步源窗口（帧同步）" Tag="0" />
                             <ComboBoxItem Content="1 fps" Tag="1" />
                             <ComboBoxItem Content="5 fps" Tag="5" />
                             <ComboBoxItem Content="15 fps" Tag="15" />
                             <ComboBoxItem Content="30 fps" Tag="30" />
                             <ComboBoxItem Content="60 fps" Tag="60" />
                             <ComboBoxItem Content="120 fps" Tag="120" />
-                            <ComboBoxItem Content="自定义..." Tag="custom" />
+                            <ComboBoxItem x:Name="FpsCustomItem" Content="自定义..." Tag="custom" />
                         </ComboBox>
                     </Grid>
 
@@ -60,7 +75,7 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="180" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="自定义帧率 (1-240 fps)" VerticalAlignment="Center" />
+                        <TextBlock x:Name="CustomFpsLabel" Text="自定义帧率 (1-240 fps)" VerticalAlignment="Center" />
                         <TextBox x:Name="CustomFpsTextBox" Grid.Column="1" PlaceholderText="例如 24 / 90 / 144" />
                     </Grid>
 
@@ -74,12 +89,12 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="180" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="默认圆角大小" VerticalAlignment="Center" />
+                        <TextBlock x:Name="DefaultCornerLabel" Text="默认圆角大小" VerticalAlignment="Center" />
                         <ComboBox x:Name="CornerCombo" Grid.Column="1" HorizontalAlignment="Stretch">
-                            <ComboBoxItem Content="无 (0px)" Tag="0" />
-                            <ComboBoxItem Content="小 (6px)" Tag="6" />
-                            <ComboBoxItem Content="中 (10px)" Tag="10" />
-                            <ComboBoxItem Content="大 (16px)" Tag="16" />
+                            <ComboBoxItem x:Name="CornerNoneItem" Content="无 (0px)" Tag="0" />
+                            <ComboBoxItem x:Name="CornerSmallItem" Content="小 (6px)" Tag="6" />
+                            <ComboBoxItem x:Name="CornerMediumItem" Content="中 (10px)" Tag="10" />
+                            <ComboBoxItem x:Name="CornerLargeItem" Content="大 (16px)" Tag="16" />
                         </ComboBox>
                     </Grid>
 
@@ -89,7 +104,7 @@
 
                 <!-- Hotkeys -->
                 <StackPanel Spacing="10">
-                    <TextBlock Text="全局快捷键" FontSize="14" FontWeight="SemiBold" />
+                    <TextBlock x:Name="HotkeysSectionText" Text="全局快捷键" FontSize="14" FontWeight="SemiBold" />
 
                     <TextBox x:Name="SelectionHotkeyBox" Header="呼出选区遮罩（选窗 / 拉框）" PlaceholderText="例如 Ctrl+Shift+F" />
                     <TextBox x:Name="ToggleHotkeyBox" Header="一键隐藏 / 显示全部悬浮窗" PlaceholderText="例如 Ctrl+Shift+H" />
@@ -97,7 +112,7 @@
 
                 <!-- Updates -->
                 <StackPanel Spacing="8">
-                    <TextBlock Text="应用更新" FontSize="14" FontWeight="SemiBold" />
+                    <TextBlock x:Name="UpdatesSectionText" Text="应用更新" FontSize="14" FontWeight="SemiBold" />
                     <TextBlock x:Name="CurrentVersionText" FontSize="12" Opacity="0.8" Text="当前版本: v0.1.0" />
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <Button x:Name="CheckUpdateButton" Content="检查更新" Click="OnCheckUpdateClick" />
@@ -112,8 +127,8 @@
         </ScrollViewer>
 
         <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-            <Button Content="取消" Click="OnCancelClick" />
-            <Button Content="保存并应用" Style="{ThemeResource AccentButtonStyle}" Click="OnSaveClick" />
+            <Button x:Name="CancelButton" Content="取消" Click="OnCancelClick" />
+            <Button x:Name="SaveButton" Content="保存并应用" Style="{ThemeResource AccentButtonStyle}" Click="OnSaveClick" />
         </StackPanel>
     </Grid>
 </Window>
