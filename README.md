@@ -7,7 +7,16 @@
 **WinFloat** 是一款面向 Windows 10/11 的轻量级置顶悬浮视窗工具，可将任意窗口或窗口内的局部区域变成独立、无边框、圆角、可实时刷新的画中画悬浮窗（基于 `Windows.Graphics.Capture` + `Win2D` 硬件零拷贝渲染）。
 
 <p align="center">
-  <img src="docs/assets/winfloat-01-hero-overview.gif" alt="WinFloat 悬浮画中画概览" width="800" />
+  <a href="https://www.bilibili.com/video/BV1XdC1zCE6z" target="_blank">
+    <img src="https://img.shields.io/badge/Bilibili-%E8%A7%82%E7%9C%8B%E4%BB%8B%E7%BB%8D%E8%A7%86%E9%A2%91-FB7299?style=for-the-badge&logo=bilibili&logoColor=white" alt="观看 B 站介绍视频" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://www.bilibili.com/video/BV1XdC1zCE6z" target="_blank">
+    <img src="docs/assets/winfloat-01-hero-overview.gif" alt="WinFloat 悬浮画中画概览（点击前往 B 站观看完整介绍视频）" width="800" />
+  </a><br/>
+  <sub>▶ <a href="https://www.bilibili.com/video/BV1XdC1zCE6z" target="_blank">点击前往 B 站观看 WinFloat 完整功能介绍视频（BV1XdC1zCE6z）</a></sub>
 </p>
 
 ---

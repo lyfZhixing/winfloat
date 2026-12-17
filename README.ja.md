@@ -7,7 +7,16 @@
 **WinFloat** は Windows 10/11 向けの軽量な最前面フローティングビューツールです。任意のウィンドウまたはウィンドウ内の指定領域を、枠なし・角丸・リアルタイム更新のピクチャーインピクチャー（PiP）小窓として表示できます（`Windows.Graphics.Capture` + `Win2D` によるハードウェア・ゼロコピー描画）。
 
 <p align="center">
-  <img src="docs/assets/winfloat-01-hero-overview.gif" alt="WinFloat フローティング PiP 概要" width="800" />
+  <a href="https://www.bilibili.com/video/BV1XdC1zCE6z" target="_blank">
+    <img src="https://img.shields.io/badge/Bilibili-%E7%B4%B9%E4%BB%8B%E5%8B%95%E7%94%BB%E3%82%92%E8%A6%8B%E3%82%8B-FB7299?style=for-the-badge&logo=bilibili&logoColor=white" alt="Bilibili で紹介動画を見る" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://www.bilibili.com/video/BV1XdC1zCE6z" target="_blank">
+    <img src="docs/assets/winfloat-01-hero-overview.gif" alt="WinFloat フローティング PiP 概要（クリックして Bilibili で紹介動画を見る）" width="800" />
+  </a><br/>
+  <sub>▶ <a href="https://www.bilibili.com/video/BV1XdC1zCE6z" target="_blank">クリックして Bilibili で WinFloat の紹介動画を見る（BV1XdC1zCE6z）</a></sub>
 </p>
 
 ---

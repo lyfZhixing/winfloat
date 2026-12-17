@@ -7,7 +7,16 @@
 **WinFloat** is a lightweight always-on-top floating view utility for Windows 10/11. Turn any window—or any cropped region of a window—into a borderless, rounded, real-time picture-in-picture floating overlay powered by hardware zero-copy `Windows.Graphics.Capture` + `Win2D` rendering.
 
 <p align="center">
-  <img src="docs/assets/winfloat-01-hero-overview.gif" alt="WinFloat Floating PiP Overview" width="800" />
+  <a href="https://www.bilibili.com/video/BV1XdC1zCE6z" target="_blank">
+    <img src="https://img.shields.io/badge/Bilibili-Watch%20Promo%20Video-FB7299?style=for-the-badge&logo=bilibili&logoColor=white" alt="Watch Promo Video on Bilibili" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://www.bilibili.com/video/BV1XdC1zCE6z" target="_blank">
+    <img src="docs/assets/winfloat-01-hero-overview.gif" alt="WinFloat Floating PiP Overview (Click to watch full video on Bilibili)" width="800" />
+  </a><br/>
+  <sub>▶ <a href="https://www.bilibili.com/video/BV1XdC1zCE6z" target="_blank">Click to watch the full WinFloat demo video on Bilibili (BV1XdC1zCE6z)</a></sub>
 </p>
 
 ---

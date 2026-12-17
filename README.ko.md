@@ -7,7 +7,16 @@
 **WinFloat**는 Windows 10/11용 경량 항상 위(Always-on-Top) 플로팅 뷰 유틸리티입니다. 원하는 창이나 창 내부의 특정 영역을 테두리 없는 둥근 모서리의 실시간 PIP(Picture-in-Picture) 플로팅 창으로 띄울 수 있습니다(`Windows.Graphics.Capture` + `Win2D` 하드웨어 제로 카피 렌더링).
 
 <p align="center">
-  <img src="docs/assets/winfloat-01-hero-overview.gif" alt="WinFloat 플로팅 PIP 개요" width="800" />
+  <a href="https://www.bilibili.com/video/BV1XdC1zCE6z" target="_blank">
+    <img src="https://img.shields.io/badge/Bilibili-%EC%86%8C%EA%B0%9C%20%EC%98%81%EC%83%81%20%EB%B3%B4%EA%B8%B0-FB7299?style=for-the-badge&logo=bilibili&logoColor=white" alt="Bilibili에서 소개 영상 보기" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://www.bilibili.com/video/BV1XdC1zCE6z" target="_blank">
+    <img src="docs/assets/winfloat-01-hero-overview.gif" alt="WinFloat 플로팅 PIP 개요 (클릭하여 Bilibili에서 소개 영상 보기)" width="800" />
+  </a><br/>
+  <sub>▶ <a href="https://www.bilibili.com/video/BV1XdC1zCE6z" target="_blank">클릭하여 Bilibili에서 WinFloat 전체 소개 영상 보기 (BV1XdC1zCE6z)</a></sub>
 </p>
 
 ---
