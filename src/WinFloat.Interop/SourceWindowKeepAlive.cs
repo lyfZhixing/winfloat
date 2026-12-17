@@ -92,10 +92,13 @@ public sealed class SourceWindowKeepAlive : IDisposable
     /// <summary>
     /// Keeps the target window alive using either the 2px screen-edge anchor (modern GPU apps)
     /// or in-screen HWND_BOTTOM stashing (classic Win32 GDI apps such as CPU-Z).
+    /// Sets <paramref name="needsCaptureRestart"/> to true if a cross-desktop hide/show cycle was
+    /// required to uncloak the window (caller should restart its WGC session).
     /// Returns false if the window cannot be manipulated (e.g. UIPI elevated window).
     /// </summary>
-    public bool Enable(nint hostWindowHwnd = 0, KeepAliveMode? preferredMode = null)
+    public bool Enable(nint hostWindowHwnd, out bool needsCaptureRestart, KeepAliveMode? preferredMode = null)
     {
+        needsCaptureRestart = false;
         if (_isDisposed || _isEnabled)
         {
             return _isEnabled;
@@ -162,6 +165,15 @@ public sealed class SourceWindowKeepAlive : IDisposable
                 (Win32WindowHelper.DetectWindowRenderKind(_targetHwnd) == Win32WindowHelper.WindowRenderKind.ClassicGdi
                     ? KeepAliveMode.InScreenBottom
                     : KeepAliveMode.EdgeAnchor);
+
+            bool wasCloakedOnEnable = mode == KeepAliveMode.EdgeAnchor && Win32WindowHelper.IsCloaked(_targetHwnd);
+            if (wasCloakedOnEnable)
+            {
+                // On Windows 11, merely setting WS_EX_TOOLWINDOW on an already-cloaked window on another
+                // virtual desktop does not immediately uncloak it until Shell sees a fresh show transition.
+                // Hide briefly before applying WS_EX_TOOLWINDOW, then show at the edge and restart WGC.
+                NativeMethods.ShowWindow(_targetHwnd, NativeMethods.SW_HIDE);
+            }
 
             // Apply WS_EX_TOOLWINDOW (and strip WS_EX_APPWINDOW) while stashed to hide from Alt-Tab and taskbar.
             nint stashedExStyle = (origExStyle | NativeMethods.WS_EX_TOOLWINDOW) & ~NativeMethods.WS_EX_APPWINDOW;
@@ -253,6 +265,11 @@ public sealed class SourceWindowKeepAlive : IDisposable
                         NativeMethods.SetWindowLongPtr(_targetHwnd, NativeMethods.GWL_STYLE, origStyle);
                     }
 
+                    if (wasCloakedOnEnable)
+                    {
+                        NativeMethods.ShowWindow(_targetHwnd, NativeMethods.SW_SHOWNOACTIVATE);
+                    }
+
                     AppLog.Info($"SourceWindowKeepAlive blocked (likely UIPI) hwnd=0x{_targetHwnd:X}, moved={moved}");
                     return false;
                 }
@@ -277,11 +294,10 @@ public sealed class SourceWindowKeepAlive : IDisposable
                     }
                 }
 
-                // If Keep-Alive was enabled while the user is on a different virtual desktop (source is cloaked),
-                // immediately uncloak and wake DWM/Chromium rendering without waiting for Maintain() or a focus click.
-                if (Win32WindowHelper.IsCloaked(_targetHwnd))
+                if (wasCloakedOnEnable)
                 {
-                    TryMoveToCurrentVirtualDesktop(_targetHwnd, hostWindowHwnd);
+                    // Show the window again with WS_EX_TOOLWINDOW already applied so Windows 11 Shell
+                    // immediately uncloaks it onto the current virtual desktop and wakes GPU rendering.
                     NativeMethods.ShowWindow(_targetHwnd, NativeMethods.SW_SHOWNOACTIVATE);
                     NativeMethods.SetWindowPos(
                         _targetHwnd,
@@ -292,6 +308,7 @@ public sealed class SourceWindowKeepAlive : IDisposable
                         origHeight,
                         NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW | NativeMethods.SWP_FRAMECHANGED);
                     NativeMethods.InvalidateRect(_targetHwnd, 0, false);
+                    needsCaptureRestart = true;
                 }
             }
 
@@ -376,13 +393,13 @@ public sealed class SourceWindowKeepAlive : IDisposable
 
     /// <summary>
     /// Ensures the stashed source window stays un-minimized, and for EdgeAnchor mode stays anchored
-    /// at the screen edge and on the current virtual desktop. Call periodically while keep-alive is active.
+    /// at the screen edge and on the current virtual desktop. Returns true if WGC capture should be restarted.
     /// </summary>
-    public void Maintain(nint hostWindowHwnd)
+    public bool Maintain(nint hostWindowHwnd)
     {
         if (_isDisposed || !_isEnabled || _targetHwnd == 0 || !NativeMethods.IsWindow(_targetHwnd))
         {
-            return;
+            return false;
         }
 
         StashedWindowState? state;
@@ -393,7 +410,7 @@ public sealed class SourceWindowKeepAlive : IDisposable
 
         if (state is null)
         {
-            return;
+            return false;
         }
 
         _activeMode = state.Mode;
@@ -425,18 +442,17 @@ public sealed class SourceWindowKeepAlive : IDisposable
                     state.OrigHeight,
                     NativeMethods.SWP_NOACTIVATE);
             }
-            return;
+            return false;
         }
 
         // Classic GDI windows in InScreenBottom mode keep painting even when cloaked on another virtual desktop,
         // so do not pull them onto the current desktop where they might appear behind transparent areas.
         if (state.Mode == KeepAliveMode.InScreenBottom)
         {
-            return;
+            return false;
         }
 
-        // If user switched virtual desktop and source window became cloaked, try bringing it to current desktop
-        // without calling SW_HIDE (SW_HIDE disrupts active WGC capture sessions).
+        // If user switched virtual desktop and source window became cloaked, force uncloak onto current desktop.
         if (Win32WindowHelper.IsCloaked(_targetHwnd))
         {
             TryMoveToCurrentVirtualDesktop(_targetHwnd, hostWindowHwnd);
@@ -449,21 +465,28 @@ public sealed class SourceWindowKeepAlive : IDisposable
                 NativeMethods.SetWindowLongPtr(_targetHwnd, NativeMethods.GWL_EXSTYLE, desiredEx);
             }
 
-            NativeMethods.ShowWindow(_targetHwnd, NativeMethods.SW_SHOWNOACTIVATE);
-            NativeMethods.SetWindowPos(
-                _targetHwnd,
-                NativeMethods.HWND_TOPMOST,
-                state.AnchorX,
-                state.AnchorY,
-                state.OrigWidth,
-                state.OrigHeight,
-                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW | NativeMethods.SWP_FRAMECHANGED);
-            NativeMethods.InvalidateRect(_targetHwnd, 0, false);
+            if (Win32WindowHelper.IsCloaked(_targetHwnd))
+            {
+                NativeMethods.ShowWindow(_targetHwnd, NativeMethods.SW_HIDE);
+                NativeMethods.ShowWindow(_targetHwnd, NativeMethods.SW_SHOWNOACTIVATE);
+                NativeMethods.SetWindowPos(
+                    _targetHwnd,
+                    NativeMethods.HWND_TOPMOST,
+                    state.AnchorX,
+                    state.AnchorY,
+                    state.OrigWidth,
+                    state.OrigHeight,
+                    NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW | NativeMethods.SWP_FRAMECHANGED);
+                NativeMethods.InvalidateRect(_targetHwnd, 0, false);
+                return true;
+            }
         }
+
+        return false;
     }
 
     /// <summary>Restores the source window back to its original position, taskbar tab, and Z-order.</summary>
-    public void Disable()
+    public void Disable(bool forActivation = false)
     {
         if (!_isEnabled)
         {
@@ -491,7 +514,7 @@ public sealed class SourceWindowKeepAlive : IDisposable
 
             if (NativeMethods.IsWindow(_targetHwnd))
             {
-                RestoreWindowInternal(state);
+                RestoreWindowInternal(state, forActivation);
             }
         }
     }
@@ -507,7 +530,7 @@ public sealed class SourceWindowKeepAlive : IDisposable
         Disable();
     }
 
-    private static void RestoreWindowInternal(StashedWindowState state)
+    private static void RestoreWindowInternal(StashedWindowState state, bool forActivation = false)
     {
         nint hwnd = state.Hwnd;
 
@@ -527,7 +550,6 @@ public sealed class SourceWindowKeepAlive : IDisposable
         // Explorer Shell sees the updated non-tool-window style and properly restores the taskbar icon.
         if (state.WasMaximized)
         {
-            // Restore normal bounds first (without WS_MAXIMIZE set yet), then properly maximize via ShowWindow/SetWindowPlacement.
             var normal = state.NormalRect;
             NativeMethods.SetWindowPos(
                 hwnd,
@@ -558,12 +580,11 @@ public sealed class SourceWindowKeepAlive : IDisposable
                 Math.Max(160, orig.Width),
                 Math.Max(90, orig.Height),
                 NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
-            NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWNOACTIVATE);
+            NativeMethods.ShowWindow(hwnd, forActivation ? NativeMethods.SW_RESTORE : NativeMethods.SW_SHOWNOACTIVATE);
         }
 
         // 3. Final safety pass: explicitly demote to HWND_NOTOPMOST and verify WS_EX_TOOLWINDOW
-        // did not remain stuck (a stuck WS_EX_TOOLWINDOW causes a window to appear on all virtual
-        // desktops, vanish from the taskbar, and minimize into a tiny bar at the bottom-left corner).
+        // did not remain stuck.
         nint curExAfter = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE);
         if (shouldStripToolWindow && (curExAfter & NativeMethods.WS_EX_TOOLWINDOW) != 0)
         {
@@ -579,9 +600,10 @@ public sealed class SourceWindowKeepAlive : IDisposable
             0,
             NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
 
-        // 4. Restore taskbar tab AFTER SWP_FRAMECHANGED, and attempt to return to original virtual desktop.
+        // 4. Restore taskbar tab AFTER SWP_FRAMECHANGED. Only push back to original virtual desktop
+        // when silently disabling (when waking via double-click, caller will SwitchToThisWindow immediately).
         TrySetTaskbarTab(hwnd, visible: true);
-        if (state.OrigDesktopId != Guid.Empty)
+        if (!forActivation && state.OrigDesktopId != Guid.Empty)
         {
             TryMoveWindowToDesktopId(hwnd, state.OrigDesktopId);
         }
@@ -589,7 +611,7 @@ public sealed class SourceWindowKeepAlive : IDisposable
         nint finalEx = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE);
         bool topMostAfter = (finalEx & NativeMethods.WS_EX_TOPMOST) != 0;
         bool toolWinAfter = (finalEx & NativeMethods.WS_EX_TOOLWINDOW) != 0;
-        AppLog.Info($"SourceWindowKeepAlive restored hwnd=0x{hwnd:X}, wasMax={state.WasMaximized}, topMostAfter={topMostAfter}, toolWinAfter={toolWinAfter}, rect=({state.OrigRect.Left},{state.OrigRect.Top},{state.OrigRect.Right},{state.OrigRect.Bottom})");
+        AppLog.Info($"SourceWindowKeepAlive restored hwnd=0x{hwnd:X}, forActivation={forActivation}, wasMax={state.WasMaximized}, topMostAfter={topMostAfter}, toolWinAfter={toolWinAfter}, rect=({state.OrigRect.Left},{state.OrigRect.Top},{state.OrigRect.Right},{state.OrigRect.Bottom})");
     }
 
     private static void TrySetTaskbarTab(nint hwnd, bool visible)

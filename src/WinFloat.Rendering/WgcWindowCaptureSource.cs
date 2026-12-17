@@ -250,6 +250,12 @@ public sealed class WgcWindowCaptureSource : ICaptureSource
         }
     }
 
+    public void Restart()
+    {
+        Stop();
+        Start();
+    }
+
     public void Dispose()
     {
         lock (_sync)

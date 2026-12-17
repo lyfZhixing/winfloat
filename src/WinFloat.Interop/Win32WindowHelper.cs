@@ -77,7 +77,7 @@ public static class Win32WindowHelper
         NativeMethods.SendMessage(hwnd, NativeMethods.WM_NCLBUTTONDOWN, NativeMethods.HTCAPTION, 0);
     }
 
-    /// <summary>Restores the source window if minimized and brings it to the foreground.</summary>
+    /// <summary>Restores the source window if minimized, switches virtual desktop if needed, and brings it to the foreground.</summary>
     public static bool ActivateSourceWindow(nint sourceHwnd)
     {
         if (!NativeMethods.IsWindow(sourceHwnd))
@@ -90,6 +90,9 @@ public static class Win32WindowHelper
             NativeMethods.ShowWindow(sourceHwnd, NativeMethods.SW_RESTORE);
         }
 
+        // SwitchToThisWindow behaves like clicking the taskbar icon / Alt-Tab: it restores minimized
+        // windows, switches to the window's virtual desktop if needed, and reliably brings it to the foreground.
+        NativeMethods.SwitchToThisWindow(sourceHwnd, true);
         return NativeMethods.SetForegroundWindow(sourceHwnd);
     }
 

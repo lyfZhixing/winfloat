@@ -24,4 +24,5 @@ public interface ICaptureSource : IDisposable
 
     void Start();
     void Stop();
+    void Restart();
 }

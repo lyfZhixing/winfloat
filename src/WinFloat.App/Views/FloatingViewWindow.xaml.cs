@@ -161,7 +161,10 @@ public sealed partial class FloatingViewWindow : Window
         {
             if (!_isDisposed && _sourceKeepAlive.IsEnabled)
             {
-                _sourceKeepAlive.Maintain(_hwnd);
+                if (_sourceKeepAlive.Maintain(_hwnd))
+                {
+                    ScheduleCaptureRestart();
+                }
             }
         };
 
@@ -231,7 +234,7 @@ public sealed partial class FloatingViewWindow : Window
         if (_sourceKeepAlive.IsEnabled)
         {
             _isTemporarilyWoken = true;
-            SetKeepSourceAlive(false, showToast: false, persistPreference: false);
+            SetKeepSourceAlive(false, showToast: false, persistPreference: false, forActivation: true);
             Win32WindowHelper.ActivateSourceWindow(_selection.TargetHwnd);
             ShowToast(LocalizationService.Get("Float.Toast.TempWoken"), 1400);
             return;
@@ -1297,7 +1300,22 @@ public sealed partial class FloatingViewWindow : Window
         _toastHideTimer.Start();
     }
 
-    private void SetKeepSourceAlive(bool enable, bool showToast, bool persistPreference)
+    private void ScheduleCaptureRestart()
+    {
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromMilliseconds(120);
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) =>
+        {
+            if (!_isDisposed)
+            {
+                _captureSource.Restart();
+            }
+        };
+        timer.Start();
+    }
+
+    private void SetKeepSourceAlive(bool enable, bool showToast, bool persistPreference, bool forActivation = false)
     {
         if (enable)
         {
@@ -1305,7 +1323,7 @@ public sealed partial class FloatingViewWindow : Window
             _framesAtKeepAliveEnable = _captureSource.TotalFramesArrived;
             _hasCheckedKeepAliveFallback = false;
 
-            bool ok = _sourceKeepAlive.Enable(_hwnd);
+            bool ok = _sourceKeepAlive.Enable(_hwnd, out bool needsCaptureRestart);
             if (!ok)
             {
                 _options.KeepSourceAlive = false;
@@ -1316,6 +1334,11 @@ public sealed partial class FloatingViewWindow : Window
                     ShowToast(LocalizationService.Get("Float.Toast.KeepAliveDenied"), 1400);
                 }
                 return;
+            }
+
+            if (needsCaptureRestart)
+            {
+                ScheduleCaptureRestart();
             }
 
             _keepAliveEnabledTicks = Stopwatch.GetTimestamp();
@@ -1341,7 +1364,7 @@ public sealed partial class FloatingViewWindow : Window
         else
         {
             _keepAliveTimer.Stop();
-            _sourceKeepAlive.Disable();
+            _sourceKeepAlive.Disable(forActivation);
             _options.KeepSourceAlive = false;
             KeepAliveButton.IsChecked = false;
             KeepAliveMenuItem.IsChecked = false;
