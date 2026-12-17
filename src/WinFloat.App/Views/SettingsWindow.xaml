@@ -144,6 +144,18 @@
                 <!-- 4. Updates -->
                 <StackPanel x:Name="UpdatesPanel" Spacing="12" Visibility="Collapsed">
                     <TextBlock x:Name="CurrentVersionText" FontSize="13" FontWeight="SemiBold" Text="当前版本: v0.1.0" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="220" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="UpdateSourceLabel" Text="更新源" VerticalAlignment="Center" />
+                        <ComboBox x:Name="UpdateSourceCombo" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="OnUpdateSourceSelectionChanged">
+                            <ComboBoxItem x:Name="UpdateSourceAutoItem" Content="自动（优先 Gitee）" Tag="Auto" />
+                            <ComboBoxItem x:Name="UpdateSourceGiteeItem" Content="仅 Gitee（国内加速）" Tag="Gitee" />
+                            <ComboBoxItem x:Name="UpdateSourceGitHubItem" Content="仅 GitHub（官方源）" Tag="GitHub" />
+                        </ComboBox>
+                    </Grid>
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <Button x:Name="CheckUpdateButton" Content="检查更新" Click="OnCheckUpdateClick" />
                         <Button x:Name="InstallUpdateButton" Content="下载并安装更新" Style="{ThemeResource AccentButtonStyle}" Click="OnInstallUpdateClick" Visibility="Collapsed" />

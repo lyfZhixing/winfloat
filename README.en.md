@@ -4,10 +4,30 @@
 
 # WinFloat
 
-> [!WARNING]
-> **WinFloat is currently in Alpha.** Features are still evolving and minor compatibility or interaction issues may occur. Feedback and bug reports via Issues are very welcome!
-
 **WinFloat** is a lightweight always-on-top floating view utility for Windows 10/11. Turn any window—or any cropped region of a window—into a borderless, rounded, real-time picture-in-picture floating overlay powered by hardware zero-copy `Windows.Graphics.Capture` + `Win2D` rendering.
+
+<p align="center">
+  <img src="docs/assets/winfloat-01-hero-overview.gif" alt="WinFloat Floating PiP Overview" width="800" />
+</p>
+
+---
+
+## Live Demos
+
+| Instant Region Picker Overlay | Background Keep-Alive vs. Freeze |
+| :---: | :---: |
+| <img src="docs/assets/winfloat-02-region-picker.gif" alt="Region Picker Overlay" width="400" /> | <img src="docs/assets/winfloat-03-keepalive-vs-freeze.gif" alt="Background Keep-Alive" width="400" /> |
+| `Ctrl+Shift+F` drag-to-crop · 8 handles · `16:9` lock | Dual-mode keep-alive (2px edge anchor / in-screen bottom for GDI) |
+
+| True Transparency & Double-Click Wake | Multi-Agent Monitoring & Boss Key |
+| :---: | :---: |
+| <img src="docs/assets/winfloat-04-opacity-and-wake.gif" alt="True Transparency and Quick Wake" width="400" /> | <img src="docs/assets/winfloat-05-multi-agent-bosskey.gif" alt="Multi-Agent Monitoring and Boss Key" width="400" /> |
+| `Ctrl+Wheel` content opacity · double-click to wake/re-stash | Dedicated `CanvasDevice` per view · 1–240 FPS · `Ctrl+Shift+H` |
+
+<p align="center">
+  <img src="docs/assets/winfloat-06-tech-architecture.gif" alt="WinFloat Native Zero-Copy Architecture" width="680" /><br/>
+  <sub>Native Zero-Copy Stack: .NET 10 + WinUI 3 + WGC + Win2D · 5 Languages · GitHub / Gitee Updates</sub>
+</p>
 
 ---
 
@@ -51,7 +71,7 @@
 
 ---
 
-## Known Notes (Alpha)
+## Known Notes
 
 - **Interactive Mode (Experimental)**: Interactive Mode is still experimental and relies on cross-window message forwarding, so it may be incompatible with some custom UI frameworks, games, anti-cheat software, or specialized apps.
 - **Elevated (Administrator) Windows**: Due to Windows UIPI restrictions, a standard-privilege WinFloat instance cannot capture, forward input to, or stash elevated windows. Restart WinFloat as Administrator if you need to capture elevated apps.

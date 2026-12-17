@@ -4,10 +4,30 @@
 
 # WinFloat
 
-> [!WARNING]
-> **目前專案處於 Alpha 測試階段，功能仍在持續完善中**，若遇到相容性或互動問題，歡迎提交 Issue 回報。
-
 **WinFloat** 是一款面向 Windows 10/11 的輕量級置頂懸浮視窗工具，可將任意視窗或視窗內的局部區域變成獨立、無邊框、圓角、可即時更新的畫中畫懸浮視窗（基於 `Windows.Graphics.Capture` + `Win2D` 硬體零拷貝渲染）。
+
+<p align="center">
+  <img src="docs/assets/winfloat-01-hero-overview.gif" alt="WinFloat 懸浮畫中畫總覽" width="800" />
+</p>
+
+---
+
+## 動畫示範
+
+| 極速框選 · 全螢幕選區遮罩 | 背景保活 · 告別靜止畫面 |
+| :---: | :---: |
+| <img src="docs/assets/winfloat-02-region-picker.gif" alt="極速框選局部區域" width="400" /> | <img src="docs/assets/winfloat-03-keepalive-vs-freeze.gif" alt="背景保活防靜止對比" width="400" /> |
+| `Ctrl+Shift+F` 拖曳框選 · 8 向手把微調 · `16:9` 鎖定 | 雙模式背景保活（現代視窗邊緣收納 / 傳統 GDI 屏內沉底） |
+
+| 真透明 & 一鍵喚醒來源窗 | 多 Agent 盯屏 & 老闆鍵 |
+| :---: | :---: |
+| <img src="docs/assets/winfloat-04-opacity-and-wake.gif" alt="純內容真透明與雙擊喚醒" width="400" /> | <img src="docs/assets/winfloat-05-multi-agent-bosskey.gif" alt="多懸浮窗並行盯屏與老闆鍵" width="400" /> |
+| `Ctrl+滾輪` 純內容真透明 · 雙擊直達/收回來源視窗 | 多懸浮窗獨立 `CanvasDevice` · 1–240 FPS · `Ctrl+Shift+H` |
+
+<p align="center">
+  <img src="docs/assets/winfloat-06-tech-architecture.gif" alt="WinFloat 原生零拷貝技術架構" width="680" /><br/>
+  <sub>原生零拷貝架構：.NET 10 + WinUI 3 + WGC + Win2D · 5 國語言 · GitHub / Gitee 雙來源可選更新</sub>
+</p>
 
 ---
 
@@ -51,7 +71,7 @@
 
 ---
 
-## 已知說明（Alpha 階段）
+## 已知說明
 
 - **互動模式（實驗階段）**：互動模式目前仍處於實驗階段，仰賴跨視窗訊息轉發，可能與部分自繪框架、遊戲、防作弊或特殊權限程式不相容。
 - **系統管理員權限視窗**：受 Windows UIPI 安全機制限制，一般權限執行的 WinFloat 無法擷取、轉發輸入或背景收納以系統管理員身分執行的視窗（如需支援，請以系統管理員身分重新啟動 WinFloat）。

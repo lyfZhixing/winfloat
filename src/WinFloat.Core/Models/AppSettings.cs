@@ -7,6 +7,8 @@ public sealed class AppSettings
     /// <summary>Selected UI language code (zh-CN, zh-TW, en-US, ja-JP, ko-KR). Null triggers first-run language picker.</summary>
     public string? Language { get; set; }
     public string Theme { get; set; } = "System";
+    /// <summary>Preferred release mirror: "Auto" (Gitee first + GitHub fallback), "Gitee", or "GitHub".</summary>
+    public string UpdateSource { get; set; } = "Auto";
     public bool LaunchAtStartup { get; set; } = false;
     public FloatingViewOptions Defaults { get; set; } = new();
     public HotkeySettings Hotkeys { get; set; } = new();

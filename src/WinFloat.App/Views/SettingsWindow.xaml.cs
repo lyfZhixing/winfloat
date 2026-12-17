@@ -128,6 +128,7 @@ public sealed partial class SettingsWindow : Window
     {
         SelectComboByTag(LanguageCombo, _previewLanguage);
         SelectComboByTag(ThemeCombo, _current.Theme);
+        SelectComboByTag(UpdateSourceCombo, GitHubUpdateService.NormalizeUpdateSource(_current.UpdateSource));
         LoadFpsValue(_current.Defaults.TargetFps);
         SelectComboByTag(CornerCombo, _current.Defaults.CornerRadius.ToString());
 
@@ -200,6 +201,10 @@ public sealed partial class SettingsWindow : Window
         ToggleHotkeyBox.PlaceholderText = G("Settings.Hotkey.TogglePlaceholder");
 
         CurrentVersionText.Text = string.Format(G("Settings.CurrentVersion"), GitHubUpdateService.GetCurrentVersion());
+        UpdateSourceLabel.Text = G("Settings.UpdateSource");
+        UpdateSourceAutoItem.Content = G("Settings.UpdateSource.Auto");
+        UpdateSourceGiteeItem.Content = G("Settings.UpdateSource.Gitee");
+        UpdateSourceGitHubItem.Content = G("Settings.UpdateSource.GitHub");
         CheckUpdateButton.Content = G("Settings.CheckUpdate");
         InstallUpdateButton.Content = G("Settings.InstallUpdate");
 
@@ -319,6 +324,7 @@ public sealed partial class SettingsWindow : Window
             Version = _current.Version,
             Language = _previewLanguage,
             Theme = (ThemeCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "System",
+            UpdateSource = GetSelectedUpdateSource(),
             LaunchAtStartup = StartupToggle.IsOn,
             Defaults = new FloatingViewOptions
             {
@@ -348,6 +354,24 @@ public sealed partial class SettingsWindow : Window
         Close();
     }
 
+    private string GetSelectedUpdateSource()
+        => GitHubUpdateService.NormalizeUpdateSource((UpdateSourceCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString());
+
+    private void OnUpdateSourceSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isInitializing)
+        {
+            return;
+        }
+
+        // Reset stale update result when user switches mirror so the next check uses the chosen source.
+        _availableUpdate = null;
+        if (!_isUpdating)
+        {
+            InstallUpdateButton.Visibility = Visibility.Collapsed;
+        }
+    }
+
     private void OnCheckUpdateClick(object sender, RoutedEventArgs e)
     {
         _ = RunCheckForUpdateAsync();
@@ -371,7 +395,7 @@ public sealed partial class SettingsWindow : Window
 
         try
         {
-            var result = await _updateService.CheckForUpdateAsync(_cts.Token);
+            var result = await _updateService.CheckForUpdateAsync(GetSelectedUpdateSource(), _cts.Token);
             UpdateProgressBar.IsIndeterminate = false;
             UpdateProgressBar.Visibility = Visibility.Collapsed;
 

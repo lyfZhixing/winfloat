@@ -4,10 +4,30 @@
 
 # WinFloat
 
-> [!WARNING]
-> **현재 Alpha 테스트 단계입니다.** 기능이 지속적으로 개선되고 있으며 일부 호환성 또는 상호작용 문제가 발생할 수 있습니다. Issue로 피드백을 남겨주시면 큰 도움이 됩니다.
-
 **WinFloat**는 Windows 10/11용 경량 항상 위(Always-on-Top) 플로팅 뷰 유틸리티입니다. 원하는 창이나 창 내부의 특정 영역을 테두리 없는 둥근 모서리의 실시간 PIP(Picture-in-Picture) 플로팅 창으로 띄울 수 있습니다(`Windows.Graphics.Capture` + `Win2D` 하드웨어 제로 카피 렌더링).
+
+<p align="center">
+  <img src="docs/assets/winfloat-01-hero-overview.gif" alt="WinFloat 플로팅 PIP 개요" width="800" />
+</p>
+
+---
+
+## 애니메이션 데모
+
+| 빠른 영역 선택 오버레이 | 백그라운드 유지 · 화면 멈춤 방지 |
+| :---: | :---: |
+| <img src="docs/assets/winfloat-02-region-picker.gif" alt="영역 선택 오버레이" width="400" /> | <img src="docs/assets/winfloat-03-keepalive-vs-freeze.gif" alt="백그라운드 유지 비교" width="400" /> |
+| `Ctrl+Shift+F` 드래그 캡처 · 8방향 핸들 · `16:9` 고정 | 듀얼 백그라운드 유지 (모던 창 가장자리 / 기존 GDI 화면 내 최하단) |
+
+| 실제 투명도 & 더블클릭 원본 복원 | 멀티 에이전트 모니터링 & 보스 키 |
+| :---: | :---: |
+| <img src="docs/assets/winfloat-04-opacity-and-wake.gif" alt="콘텐츠 투명도 및 더블클릭 복원" width="400" /> | <img src="docs/assets/winfloat-05-multi-agent-bosskey.gif" alt="멀티 뷰 모니터링 및 보스 키" width="400" /> |
+| `Ctrl+휠` 순수 콘텐츠 투명도 · 더블클릭으로 원본 창 이동 | 뷰별 독립 `CanvasDevice` · 1–240 FPS · `Ctrl+Shift+H` |
+
+<p align="center">
+  <img src="docs/assets/winfloat-06-tech-architecture.gif" alt="WinFloat 네이티브 제로 카피 아키텍처" width="680" /><br/>
+  <sub>네이티브 제로 카피 아키텍처: .NET 10 + WinUI 3 + WGC + Win2D · 5개 언어 · GitHub / Gitee 선택 업데이트</sub>
+</p>
 
 ---
 
@@ -51,7 +71,7 @@
 
 ---
 
-## 알려진 제한 사항 (Alpha)
+## 알려진 제한 사항
 
 - **상호작용 모드 (실험 단계)**: 상호작용 모드는 현재 실험 단계이며 창 간 메시지 전달 방식에 의존하므로 일부 자체 렌더링 프레임워크, 게임, 안티치트 또는 특수 권한 프로그램과는 호환되지 않을 수 있습니다.
 - **관리자 권한 창**: Windows UIPI 보안 정책상 일반 권한으로 실행된 WinFloat는 관리자 권한 창을 캡처하거나 입력 전달·백그라운드 유지를 수행할 수 없습니다. 필요 시 WinFloat를 관리자 권한으로 실행하세요.

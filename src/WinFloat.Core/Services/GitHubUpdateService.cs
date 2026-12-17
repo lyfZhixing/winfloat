@@ -57,20 +57,36 @@ public sealed class GitHubUpdateService
     }
 
     /// <summary>
-    /// Queries Gitee and GitHub concurrently: picks the newest version available, prefers Gitee for fast download
-    /// when both have the same version, and automatically falls back to the other mirror if one fails.
+    /// Queries Gitee and/or GitHub Releases according to <paramref name="updateSource"/> ("Auto", "Gitee", or "GitHub").
+    /// In "Auto" mode, queries both concurrently, prefers Gitee for speed when versions match, and falls back on failure.
     /// </summary>
-    public async Task<UpdateCheckResult> CheckForUpdateAsync(CancellationToken ct = default)
+    public async Task<UpdateCheckResult> CheckForUpdateAsync(string? updateSource = "Auto", CancellationToken ct = default)
     {
         string current = GetCurrentVersion();
+        string mode = NormalizeUpdateSource(updateSource);
+        string giteeLabel = LocalizationService.Get("Update.Source.Gitee");
 
-        var giteeTask = TryQueryProviderAsync(LocalizationService.Get("Update.Source.Gitee"), GiteeReleasesApiUrl, ct);
-        var githubTask = TryQueryProviderAsync("GitHub", GitHubReleasesApiUrl, ct);
+        ReleaseCandidate? giteeRel = null;
+        string? giteeErr = null;
+        ReleaseCandidate? githubRel = null;
+        string? githubErr = null;
 
-        await Task.WhenAll(giteeTask, githubTask);
-
-        var (giteeRel, giteeErr) = await giteeTask;
-        var (githubRel, githubErr) = await githubTask;
+        if (mode == "Gitee")
+        {
+            (giteeRel, giteeErr) = await TryQueryProviderAsync(giteeLabel, GiteeReleasesApiUrl, ct);
+        }
+        else if (mode == "GitHub")
+        {
+            (githubRel, githubErr) = await TryQueryProviderAsync("GitHub", GitHubReleasesApiUrl, ct);
+        }
+        else
+        {
+            var giteeTask = TryQueryProviderAsync(giteeLabel, GiteeReleasesApiUrl, ct);
+            var githubTask = TryQueryProviderAsync("GitHub", GitHubReleasesApiUrl, ct);
+            await Task.WhenAll(giteeTask, githubTask);
+            (giteeRel, giteeErr) = await giteeTask;
+            (githubRel, githubErr) = await githubTask;
+        }
 
         ReleaseCandidate? primary = null;
         ReleaseCandidate? fallback = null;
@@ -80,13 +96,11 @@ public sealed class GitHubUpdateService
             int cmp = CompareSemVer(giteeRel.Version, githubRel.Version);
             if (cmp >= 0)
             {
-                // Gitee is up-to-date (or newer): prefer Gitee for speed, keep GitHub as download fallback if same tag.
                 primary = giteeRel;
                 fallback = cmp == 0 ? githubRel : null;
             }
             else
             {
-                // GitHub has a newer release not yet synced to Gitee.
                 primary = githubRel;
                 fallback = null;
             }
@@ -103,13 +117,18 @@ public sealed class GitHubUpdateService
         if (primary is null)
         {
             string noPkg = LocalizationService.Get("Update.Error.NoPackage");
-            string combinedErr = LocalizationService.Format("Update.Error.NoConnection", giteeErr ?? noPkg, githubErr ?? noPkg);
-            AppLog.Error($"CheckForUpdateAsync failed: {combinedErr}");
-            return new UpdateCheckResult(false, false, current, current, string.Empty, null, null, null, 0, string.Empty, null, combinedErr);
+            string errMsg = mode switch
+            {
+                "Gitee" => LocalizationService.Format("Update.Error.SingleSourceFailed", giteeLabel, giteeErr ?? noPkg),
+                "GitHub" => LocalizationService.Format("Update.Error.SingleSourceFailed", "GitHub", githubErr ?? noPkg),
+                _ => LocalizationService.Format("Update.Error.NoConnection", giteeErr ?? noPkg, githubErr ?? noPkg)
+            };
+            AppLog.Error($"CheckForUpdateAsync(mode={mode}) failed: {errMsg}");
+            return new UpdateCheckResult(false, false, current, current, string.Empty, null, null, null, 0, string.Empty, null, errMsg);
         }
 
         bool hasUpdate = CompareSemVer(primary.Version, current) > 0;
-        AppLog.Info($"Update check: current={current}, latest={primary.Version} ({primary.SourceName}), hasUpdate={hasUpdate}, asset={primary.AssetName}");
+        AppLog.Info($"Update check (mode={mode}): current={current}, latest={primary.Version} ({primary.SourceName}), hasUpdate={hasUpdate}, asset={primary.AssetName}");
 
         return new UpdateCheckResult(
             Succeeded: true,
@@ -123,6 +142,13 @@ public sealed class GitHubUpdateService
             AssetSizeBytes: primary.AssetSizeBytes,
             SourceName: primary.SourceName,
             ReleasePageUrl: primary.ReleasePageUrl);
+    }
+
+    public static string NormalizeUpdateSource(string? source)
+    {
+        if (string.Equals(source?.Trim(), "Gitee", StringComparison.OrdinalIgnoreCase)) return "Gitee";
+        if (string.Equals(source?.Trim(), "GitHub", StringComparison.OrdinalIgnoreCase)) return "GitHub";
+        return "Auto";
     }
 
     public async Task DownloadAndInstallAsync(

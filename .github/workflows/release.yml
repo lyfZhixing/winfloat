@@ -75,8 +75,10 @@ jobs:
           $sb = [System.Text.StringBuilder]::new()
           [void]$sb.AppendLine("## WinFloat $tag")
           [void]$sb.AppendLine()
-          [void]$sb.AppendLine("> 当前处于 Alpha 测试阶段，功能尚在持续完善中，欢迎提交 Issue 反馈。")
-          [void]$sb.AppendLine()
+          if ($tag -match '-') {
+            [void]$sb.AppendLine("> 当前处于预览测试阶段，功能尚在持续完善中，欢迎提交 Issue 反馈。")
+            [void]$sb.AppendLine()
+          }
 
           if (-not [string]::IsNullOrWhiteSpace($tagNotes)) {
             [void]$sb.AppendLine("### 更新内容")

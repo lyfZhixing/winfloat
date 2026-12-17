@@ -4,10 +4,30 @@
 
 # WinFloat
 
-> [!WARNING]
-> **現在 Alpha テスト段階です。** 機能は継続的に改善中のため、互換性や操作上の不具合がある場合があります。ぜひ Issue よりご報告ください。
-
 **WinFloat** は Windows 10/11 向けの軽量な最前面フローティングビューツールです。任意のウィンドウまたはウィンドウ内の指定領域を、枠なし・角丸・リアルタイム更新のピクチャーインピクチャー（PiP）小窓として表示できます（`Windows.Graphics.Capture` + `Win2D` によるハードウェア・ゼロコピー描画）。
+
+<p align="center">
+  <img src="docs/assets/winfloat-01-hero-overview.gif" alt="WinFloat フローティング PiP 概要" width="800" />
+</p>
+
+---
+
+## アニメーションデモ
+
+| 高速領域選択オーバーレイ | バックグラウンド維持・フリーズ防止 |
+| :---: | :---: |
+| <img src="docs/assets/winfloat-02-region-picker.gif" alt="領域選択オーバーレイ" width="400" /> | <img src="docs/assets/winfloat-03-keepalive-vs-freeze.gif" alt="バックグラウンド維持比較" width="400" /> |
+| `Ctrl+Shift+F` でドラッグ切り抜き・8方向微調整・`16:9` 固定 | デュアル維持モード（モダンアプリ端退避 / 従来 GDI 画面内最背面） |
+
+| 透過表示 & ダブルクリック復元 | マルチビュー監視 & ボスキー |
+| :---: | :---: |
+| <img src="docs/assets/winfloat-04-opacity-and-wake.gif" alt="コンテンツ透過とダブルクリック復元" width="400" /> | <img src="docs/assets/winfloat-05-multi-agent-bosskey.gif" alt="マルチビュー監視とボスキー" width="400" /> |
+| `Ctrl+ホイール` で純コンテンツ透過・ダブルクリックで元窓へ | ビュー毎独立 `CanvasDevice`・1–240 FPS・`Ctrl+Shift+H` |
+
+<p align="center">
+  <img src="docs/assets/winfloat-06-tech-architecture.gif" alt="WinFloat ネイティブゼロコピー構成" width="680" /><br/>
+  <sub>ネイティブ構成：.NET 10 + WinUI 3 + WGC + Win2D・5 言語対応・GitHub / Gitee 更新ソース選択</sub>
+</p>
 
 ---
 
@@ -51,7 +71,7 @@
 
 ---
 
-## 既知の制限（Alpha 段階）
+## 既知の制限
 
 - **操作モード（実験段階）**：操作モードは現在実験段階であり、ウィンドウ間のメッセージ転送を利用しているため、一部の独自描画アプリ、ゲーム、アンチチート搭載ソフト等では正常に動作しない場合があります。
 - **管理者権限ウィンドウ**：Windows UIPI の制限により、一般権限の WinFloat は管理者権限で実行されているウィンドウのキャプチャ・入力転送・バックグラウンド維持を行えません。必要な場合は WinFloat を管理者として実行してください。
