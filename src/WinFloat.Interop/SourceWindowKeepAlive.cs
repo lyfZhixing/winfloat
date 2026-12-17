@@ -4,11 +4,21 @@ using WinFloat.Core.Services;
 
 namespace WinFloat.Interop;
 
+/// <summary>Strategy used by <see cref="SourceWindowKeepAlive"/> to keep a source window updating.</summary>
+public enum KeepAliveMode
+{
+    /// <summary>Modern GPU/DirectComposition apps: 2px screen-edge HWND_TOPMOST anchor + hidden taskbar tab.</summary>
+    EdgeAnchor,
+
+    /// <summary>Classic Win32 GDI apps (e.g. CPU-Z): keep within screen bounds, send to HWND_BOTTOM, hide taskbar tab, prevent minimize.</summary>
+    InScreenBottom
+}
+
 /// <summary>
 /// Keeps a captured source window actively rendering at full frame rate even when the user
 /// switches windows, avoids minimizing it, or switches virtual desktops.
-/// Inspired by ZenCrop's 1px screen-edge HWND_TOPMOST anchor + ITaskbarList::DeleteTab,
-/// with reference counting and crash-safe persistence to %LocalAppData%\WinFloat\stashed_windows.json.
+/// Supports dual modes: 2px screen-edge HWND_TOPMOST anchor for modern GPU apps, and in-screen
+/// HWND_BOTTOM keep-alive for classic Win32 GDI apps (which stop painting when moved off-screen).
 /// </summary>
 public sealed class SourceWindowKeepAlive : IDisposable
 {
@@ -25,6 +35,7 @@ public sealed class SourceWindowKeepAlive : IDisposable
     private readonly nint _targetHwnd;
     private bool _isEnabled;
     private bool _isDisposed;
+    private KeepAliveMode _activeMode = KeepAliveMode.EdgeAnchor;
 
     public SourceWindowKeepAlive(nint targetHwnd)
     {
@@ -32,6 +43,7 @@ public sealed class SourceWindowKeepAlive : IDisposable
     }
 
     public bool IsEnabled => _isEnabled;
+    public KeepAliveMode ActiveMode => _activeMode;
 
     /// <summary>
     /// Restores any windows left stashed at the screen edge from a previous abnormal termination.
@@ -75,11 +87,11 @@ public sealed class SourceWindowKeepAlive : IDisposable
     }
 
     /// <summary>
-    /// Stashes the target window at the right virtual-screen edge (1px overlapping + HWND_TOPMOST)
-    /// and removes its taskbar button via ITaskbarList so Chromium/WinUI/Win32 apps keep rendering.
-    /// Returns false if the window cannot be moved (e.g. UIPI elevated window).
+    /// Keeps the target window alive using either the 2px screen-edge anchor (modern GPU apps)
+    /// or in-screen HWND_BOTTOM stashing (classic Win32 GDI apps such as CPU-Z).
+    /// Returns false if the window cannot be manipulated (e.g. UIPI elevated window).
     /// </summary>
-    public bool Enable()
+    public bool Enable(KeepAliveMode? preferredMode = null)
     {
         if (_isDisposed || _isEnabled)
         {
@@ -96,8 +108,9 @@ public sealed class SourceWindowKeepAlive : IDisposable
             if (StashedWindows.TryGetValue(_targetHwnd, out var existing))
             {
                 existing.RefCount++;
+                _activeMode = existing.Mode;
                 _isEnabled = true;
-                AppLog.Info($"SourceWindowKeepAlive ref++ hwnd=0x{_targetHwnd:X}, refCount={existing.RefCount}");
+                AppLog.Info($"SourceWindowKeepAlive ref++ hwnd=0x{_targetHwnd:X}, mode={existing.Mode}, refCount={existing.RefCount}");
                 return true;
             }
 
@@ -131,92 +144,125 @@ public sealed class SourceWindowKeepAlive : IDisposable
 
             int origWidth = Math.Max(1, origRect.Width);
             int origHeight = Math.Max(1, origRect.Height);
-
-            // Standard Win32/WinUI3/Electron windows (e.g. Notepad, VS Code) have an invisible ~7px DWM left border
-            // in GetWindowRect. Offset targetX by that inset so at least 2px of the visible extended frame stays
-            // on-screen; otherwise Chromium occlusion tracking and WinUI 3/DWM suspend rendering until restored.
-            int leftBorderInset = 0;
-            if (Win32WindowHelper.TryGetExtendedFrameBounds(_targetHwnd, out var origExtRect))
-            {
-                leftBorderInset = Math.Clamp(origExtRect.Left - origRect.Left, 0, Math.Max(0, origWidth / 4));
-            }
-
-            int virtualRight = NativeMethods.GetSystemMetrics(NativeMethods.SM_XVIRTUALSCREEN)
-                             + NativeMethods.GetSystemMetrics(NativeMethods.SM_CXVIRTUALSCREEN);
-            int targetX = virtualRight - leftBorderInset - 2;
-            int targetY = Math.Max(0, NativeMethods.GetSystemMetrics(NativeMethods.SM_YVIRTUALSCREEN));
-
             Guid origDesktopId = TryGetWindowDesktopId(_targetHwnd);
 
-            // Apply WS_EX_TOOLWINDOW (and strip WS_EX_APPWINDOW) while stashed so Windows 11
-            // keeps the anchored source window un-cloaked across ALL virtual desktops without SW_HIDE.
+            KeepAliveMode mode = preferredMode ??
+                (Win32WindowHelper.DetectWindowRenderKind(_targetHwnd) == Win32WindowHelper.WindowRenderKind.ClassicGdi
+                    ? KeepAliveMode.InScreenBottom
+                    : KeepAliveMode.EdgeAnchor);
+
+            // Apply WS_EX_TOOLWINDOW (and strip WS_EX_APPWINDOW) while stashed to hide from Alt-Tab and taskbar.
             nint stashedExStyle = (origExStyle | NativeMethods.WS_EX_TOOLWINDOW) & ~NativeMethods.WS_EX_APPWINDOW;
             if (stashedExStyle != origExStyle)
             {
                 NativeMethods.SetWindowLongPtr(_targetHwnd, NativeMethods.GWL_EXSTYLE, stashedExStyle);
             }
 
-            bool moved;
-            if (wasMaximized)
+            int targetX = origRect.Left;
+            int targetY = origRect.Top;
+
+            if (mode == KeepAliveMode.InScreenBottom)
             {
-                // Strip WS_MAXIMIZE while keeping exact physical dimensions so normalized crop coordinates do not drift.
-                nint unmaxStyle = origStyle & ~NativeMethods.WS_MAXIMIZE;
-                NativeMethods.SetWindowLongPtr(_targetHwnd, NativeMethods.GWL_STYLE, unmaxStyle);
-                moved = NativeMethods.SetWindowPos(
+                // Classic Win32 GDI windows (e.g. CPU-Z) stop painting child controls if moved off-screen,
+                // but continue updating cleanly when occluded or cloaked. Keep on-screen and send to bottom.
+                bool ok = NativeMethods.SetWindowPos(
                     _targetHwnd,
-                    NativeMethods.HWND_TOPMOST,
-                    targetX,
-                    targetY,
-                    origWidth,
-                    origHeight,
-                    NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
+                    NativeMethods.HWND_BOTTOM,
+                    0,
+                    0,
+                    0,
+                    0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
+
+                if (!ok)
+                {
+                    if (stashedExStyle != origExStyle)
+                    {
+                        NativeMethods.SetWindowLongPtr(_targetHwnd, NativeMethods.GWL_EXSTYLE, origExStyle);
+                    }
+
+                    AppLog.Info($"SourceWindowKeepAlive(InScreenBottom) blocked (likely UIPI) hwnd=0x{_targetHwnd:X}");
+                    return false;
+                }
             }
             else
             {
-                moved = NativeMethods.SetWindowPos(
-                    _targetHwnd,
-                    NativeMethods.HWND_TOPMOST,
-                    targetX,
-                    targetY,
-                    origWidth,
-                    origHeight,
-                    NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
-            }
-
-            // Verify actual movement (UIPI blocks SetWindowPos on elevated windows).
-            if (!moved || !NativeMethods.GetWindowRect(_targetHwnd, out var afterRect) || Math.Abs(afterRect.Left - targetX) > 16)
-            {
-                if (stashedExStyle != origExStyle)
+                // Standard Win32/WinUI3/Electron windows (e.g. Notepad, VS Code) have an invisible ~7px DWM left border
+                // in GetWindowRect. Offset targetX by that inset so at least 2px of the visible extended frame stays
+                // on-screen; otherwise Chromium occlusion tracking and WinUI 3/DWM suspend rendering until restored.
+                int leftBorderInset = 0;
+                if (Win32WindowHelper.TryGetExtendedFrameBounds(_targetHwnd, out var origExtRect))
                 {
-                    NativeMethods.SetWindowLongPtr(_targetHwnd, NativeMethods.GWL_EXSTYLE, origExStyle);
+                    leftBorderInset = Math.Clamp(origExtRect.Left - origRect.Left, 0, Math.Max(0, origWidth / 4));
                 }
 
+                int virtualRight = NativeMethods.GetSystemMetrics(NativeMethods.SM_XVIRTUALSCREEN)
+                                 + NativeMethods.GetSystemMetrics(NativeMethods.SM_CXVIRTUALSCREEN);
+                targetX = virtualRight - leftBorderInset - 2;
+                targetY = Math.Max(0, NativeMethods.GetSystemMetrics(NativeMethods.SM_YVIRTUALSCREEN));
+
+                bool moved;
                 if (wasMaximized)
                 {
-                    NativeMethods.SetWindowLongPtr(_targetHwnd, NativeMethods.GWL_STYLE, origStyle);
-                }
-
-                AppLog.Info($"SourceWindowKeepAlive blocked (likely UIPI) hwnd=0x{_targetHwnd:X}, moved={moved}");
-                return false;
-            }
-
-            // Re-check extended frame bounds after moving (un-maximizing can change DWM border inset)
-            // to guarantee at least 2px of actual visible frame intersects the virtual screen.
-            if (Win32WindowHelper.TryGetExtendedFrameBounds(_targetHwnd, out var afterExtRect) &&
-                afterExtRect.Left > virtualRight - 2)
-            {
-                int nudge = afterExtRect.Left - (virtualRight - 2);
-                if (nudge > 0 && nudge <= 64)
-                {
-                    targetX -= nudge;
-                    NativeMethods.SetWindowPos(
+                    // Strip WS_MAXIMIZE while keeping exact physical dimensions so normalized crop coordinates do not drift.
+                    nint unmaxStyle = origStyle & ~NativeMethods.WS_MAXIMIZE;
+                    NativeMethods.SetWindowLongPtr(_targetHwnd, NativeMethods.GWL_STYLE, unmaxStyle);
+                    moved = NativeMethods.SetWindowPos(
                         _targetHwnd,
                         NativeMethods.HWND_TOPMOST,
                         targetX,
                         targetY,
                         origWidth,
                         origHeight,
-                        NativeMethods.SWP_NOACTIVATE);
+                        NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
+                }
+                else
+                {
+                    moved = NativeMethods.SetWindowPos(
+                        _targetHwnd,
+                        NativeMethods.HWND_TOPMOST,
+                        targetX,
+                        targetY,
+                        origWidth,
+                        origHeight,
+                        NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
+                }
+
+                // Verify actual movement (UIPI blocks SetWindowPos on elevated windows).
+                if (!moved || !NativeMethods.GetWindowRect(_targetHwnd, out var afterRect) || Math.Abs(afterRect.Left - targetX) > 16)
+                {
+                    if (stashedExStyle != origExStyle)
+                    {
+                        NativeMethods.SetWindowLongPtr(_targetHwnd, NativeMethods.GWL_EXSTYLE, origExStyle);
+                    }
+
+                    if (wasMaximized)
+                    {
+                        NativeMethods.SetWindowLongPtr(_targetHwnd, NativeMethods.GWL_STYLE, origStyle);
+                    }
+
+                    AppLog.Info($"SourceWindowKeepAlive blocked (likely UIPI) hwnd=0x{_targetHwnd:X}, moved={moved}");
+                    return false;
+                }
+
+                // Re-check extended frame bounds after moving (un-maximizing can change DWM border inset)
+                // to guarantee at least 2px of actual visible frame intersects the virtual screen.
+                if (Win32WindowHelper.TryGetExtendedFrameBounds(_targetHwnd, out var afterExtRect) &&
+                    afterExtRect.Left > virtualRight - 2)
+                {
+                    int nudge = afterExtRect.Left - (virtualRight - 2);
+                    if (nudge > 0 && nudge <= 64)
+                    {
+                        targetX -= nudge;
+                        NativeMethods.SetWindowPos(
+                            _targetHwnd,
+                            NativeMethods.HWND_TOPMOST,
+                            targetX,
+                            targetY,
+                            origWidth,
+                            origHeight,
+                            NativeMethods.SWP_NOACTIVATE);
+                    }
                 }
             }
 
@@ -226,6 +272,7 @@ public sealed class SourceWindowKeepAlive : IDisposable
             var state = new StashedWindowState
             {
                 Hwnd = _targetHwnd,
+                Mode = mode,
                 OrigStyle = origStyle,
                 OrigExStyle = origExStyle,
                 OrigDesktopId = origDesktopId,
@@ -242,16 +289,65 @@ public sealed class SourceWindowKeepAlive : IDisposable
 
             StashedWindows[_targetHwnd] = state;
             PersistStashRegistryLocked();
+            _activeMode = mode;
             _isEnabled = true;
 
-            AppLog.Info($"SourceWindowKeepAlive enabled hwnd=0x{_targetHwnd:X}, anchor=({targetX},{targetY}), size={origWidth}x{origHeight}, wasMax={wasMaximized}");
+            AppLog.Info($"SourceWindowKeepAlive enabled hwnd=0x{_targetHwnd:X}, mode={mode}, anchor=({targetX},{targetY}), size={origWidth}x{origHeight}, wasMax={wasMaximized}");
             return true;
         }
     }
 
     /// <summary>
-    /// Ensures the stashed source window stays un-minimized, anchored at the 1px edge, and on the current virtual desktop.
-    /// Call periodically while keep-alive is active.
+    /// Downgrades an active EdgeAnchor keep-alive session to InScreenBottom when off-screen clipping
+    /// stalls rendering (e.g. an unrecognized GDI-backed window).
+    /// </summary>
+    public bool FallbackToInScreenBottom()
+    {
+        if (_isDisposed || !_isEnabled || _targetHwnd == 0 || !NativeMethods.IsWindow(_targetHwnd))
+        {
+            return false;
+        }
+
+        lock (RegistrySync)
+        {
+            if (!StashedWindows.TryGetValue(_targetHwnd, out var state) || state.Mode == KeepAliveMode.InScreenBottom)
+            {
+                return false;
+            }
+
+            var orig = state.OrigRect;
+            // First demote out of the topmost band and move back on-screen, then send to HWND_BOTTOM.
+            NativeMethods.SetWindowPos(
+                _targetHwnd,
+                NativeMethods.HWND_NOTOPMOST,
+                orig.Left,
+                orig.Top,
+                Math.Max(1, state.OrigWidth),
+                Math.Max(1, state.OrigHeight),
+                NativeMethods.SWP_NOACTIVATE);
+
+            NativeMethods.SetWindowPos(
+                _targetHwnd,
+                NativeMethods.HWND_BOTTOM,
+                0,
+                0,
+                0,
+                0,
+                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+
+            TrySetTaskbarTab(_targetHwnd, visible: false);
+
+            state.Mode = KeepAliveMode.InScreenBottom;
+            _activeMode = KeepAliveMode.InScreenBottom;
+            PersistStashRegistryLocked();
+            AppLog.Info($"SourceWindowKeepAlive downgraded to InScreenBottom hwnd=0x{_targetHwnd:X}");
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Ensures the stashed source window stays un-minimized, and for EdgeAnchor mode stays anchored
+    /// at the screen edge and on the current virtual desktop. Call periodically while keep-alive is active.
     /// </summary>
     public void Maintain(nint hostWindowHwnd)
     {
@@ -271,18 +367,42 @@ public sealed class SourceWindowKeepAlive : IDisposable
             return;
         }
 
+        _activeMode = state.Mode;
+
         // Prevent accidental re-minimization while keep-alive is active.
         if (NativeMethods.IsIconic(_targetHwnd))
         {
             NativeMethods.ShowWindow(_targetHwnd, NativeMethods.SW_SHOWNOACTIVATE);
-            NativeMethods.SetWindowPos(
-                _targetHwnd,
-                NativeMethods.HWND_TOPMOST,
-                state.AnchorX,
-                state.AnchorY,
-                state.OrigWidth,
-                state.OrigHeight,
-                NativeMethods.SWP_NOACTIVATE);
+            if (state.Mode == KeepAliveMode.InScreenBottom)
+            {
+                NativeMethods.SetWindowPos(
+                    _targetHwnd,
+                    NativeMethods.HWND_BOTTOM,
+                    0,
+                    0,
+                    0,
+                    0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                TrySetTaskbarTab(_targetHwnd, visible: false);
+            }
+            else
+            {
+                NativeMethods.SetWindowPos(
+                    _targetHwnd,
+                    NativeMethods.HWND_TOPMOST,
+                    state.AnchorX,
+                    state.AnchorY,
+                    state.OrigWidth,
+                    state.OrigHeight,
+                    NativeMethods.SWP_NOACTIVATE);
+            }
+            return;
+        }
+
+        // Classic GDI windows in InScreenBottom mode keep painting even when cloaked on another virtual desktop,
+        // so do not pull them onto the current desktop where they might appear behind transparent areas.
+        if (state.Mode == KeepAliveMode.InScreenBottom)
+        {
             return;
         }
 
@@ -645,6 +765,7 @@ public sealed class SourceWindowKeepAlive : IDisposable
     private sealed class StashedWindowState
     {
         public nint Hwnd { get; init; }
+        public KeepAliveMode Mode { get; set; } = KeepAliveMode.EdgeAnchor;
         public nint OrigStyle { get; init; }
         public nint OrigExStyle { get; init; }
         public Guid OrigDesktopId { get; init; }

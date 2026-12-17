@@ -13,6 +13,8 @@ public interface ICaptureSource : IDisposable
     bool IsPaused { get; set; }
     NormalizedRect CropRect { get; set; }
     SourceState State { get; }
+    long TotalFramesArrived { get; }
+    long LastFrameArrivalTicks { get; }
 
     /// <summary>
     /// Raised on the capture background thread. The bitmap is only valid during synchronous callback execution.

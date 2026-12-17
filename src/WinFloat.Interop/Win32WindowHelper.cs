@@ -113,6 +113,239 @@ public static class Win32WindowHelper
             sizeof(int)) == 0 && cloaked != 0;
     }
 
+    /// <summary>Distinguishes GPU-composed modern windows from classic Win32 GDI windows.</summary>
+    public enum WindowRenderKind
+    {
+        ModernComposition,
+        ClassicGdi
+    }
+
+    /// <summary>
+    /// Classifies a top-level window as either a modern GPU-composed window (Chromium/Electron/WinUI 3/UWP/WPF)
+    /// or a classic Win32 GDI window (standard dialog #32770 such as CPU-Z, MFC, WinForms, Delphi, etc.).
+    /// </summary>
+    public static WindowRenderKind DetectWindowRenderKind(nint hwnd)
+    {
+        if (hwnd == 0 || !NativeMethods.IsWindow(hwnd))
+        {
+            return WindowRenderKind.ModernComposition;
+        }
+
+        nint topExStyle = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE);
+        if ((topExStyle & NativeMethods.WS_EX_NOREDIRECTIONBITMAP) != 0)
+        {
+            return WindowRenderKind.ModernComposition;
+        }
+
+        string topClass = NativeMethods.GetWindowClassName(hwnd);
+        if (IsModernClassName(topClass))
+        {
+            return WindowRenderKind.ModernComposition;
+        }
+
+        bool foundModernChild = false;
+        bool foundClassicGdiChild = false;
+        int inspectedChildren = 0;
+
+        NativeMethods.EnumChildWindows(hwnd, (childHwnd, _) =>
+        {
+            inspectedChildren++;
+            if (inspectedChildren > 64)
+            {
+                return false;
+            }
+
+            nint childExStyle = NativeMethods.GetWindowLongPtr(childHwnd, NativeMethods.GWL_EXSTYLE);
+            if ((childExStyle & NativeMethods.WS_EX_NOREDIRECTIONBITMAP) != 0)
+            {
+                foundModernChild = true;
+                return false;
+            }
+
+            string childClass = NativeMethods.GetWindowClassName(childHwnd);
+            if (IsModernClassName(childClass))
+            {
+                foundModernChild = true;
+                return false;
+            }
+
+            if (IsClassicGdiControlClass(childClass))
+            {
+                foundClassicGdiChild = true;
+            }
+
+            return true;
+        }, 0);
+
+        if (foundModernChild)
+        {
+            return WindowRenderKind.ModernComposition;
+        }
+
+        if (IsClassicTopLevelClassName(topClass) || foundClassicGdiChild)
+        {
+            return WindowRenderKind.ClassicGdi;
+        }
+
+        // Unknown custom windows (e.g. DirectX/Vulkan/OpenGL games without child windows) default to ModernComposition.
+        return WindowRenderKind.ModernComposition;
+    }
+
+    private static bool IsModernClassName(string className)
+    {
+        if (string.IsNullOrEmpty(className))
+        {
+            return false;
+        }
+
+        return className.StartsWith("Chrome_WidgetWin_", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("Chrome_RenderWidgetHostHWND", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("Intermediate D3D Window", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("ApplicationFrameWindow", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("Windows.UI.Core.CoreWindow", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("WinUIDesktopWin32WindowClass", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("Microsoft.UI.Content.DesktopChildSiteBridge", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("Windows.UI.Composition.DesktopWindowContentBridge", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("MozillaWindowClass", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("CefBrowserWindow", StringComparison.OrdinalIgnoreCase)
+            || className.StartsWith("HwndWrapper[", StringComparison.OrdinalIgnoreCase)
+            || className.StartsWith("Qt5QWindow", StringComparison.OrdinalIgnoreCase)
+            || className.StartsWith("Qt6QWindow", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsClassicTopLevelClassName(string className)
+    {
+        if (string.IsNullOrEmpty(className))
+        {
+            return false;
+        }
+
+        return className.Equals("#32770", StringComparison.Ordinal)
+            || className.StartsWith("Afx:", StringComparison.OrdinalIgnoreCase)
+            || className.StartsWith("WindowsForms10.", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("TForm", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("TApplication", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("ThunderRT6FormDC", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsClassicGdiControlClass(string className)
+    {
+        if (string.IsNullOrEmpty(className))
+        {
+            return false;
+        }
+
+        return className.Equals("Edit", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("Static", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("Button", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("SysTabControl32", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("SysListView32", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("SysTreeView32", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("ComboBox", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("ListBox", StringComparison.OrdinalIgnoreCase)
+            || className.StartsWith("msctls_", StringComparison.OrdinalIgnoreCase)
+            || className.StartsWith("RichEdit", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Returns true if the target window is cloaked (e.g. on another virtual desktop) or completely occluded
+    /// by opaque visible windows above it in Z-order. Minimized/closed windows return false.
+    /// </summary>
+    public static bool IsWindowOccludedOrCloaked(nint targetHwnd, nint ignoreHwnd = 0)
+    {
+        if (targetHwnd == 0 || !NativeMethods.IsWindow(targetHwnd) || NativeMethods.IsIconic(targetHwnd))
+        {
+            return false;
+        }
+
+        if (IsCloaked(targetHwnd))
+        {
+            return true;
+        }
+
+        if (!TryGetExtendedFrameBounds(targetHwnd, out var targetRect) &&
+            !NativeMethods.GetWindowRect(targetHwnd, out targetRect))
+        {
+            return false;
+        }
+
+        if (targetRect.Width <= 0 || targetRect.Height <= 0)
+        {
+            return false;
+        }
+
+        nint remainingRgn = NativeMethods.CreateRectRgn(targetRect.Left, targetRect.Top, targetRect.Right, targetRect.Bottom);
+        if (remainingRgn == 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            nint cur = NativeMethods.GetWindow(targetHwnd, NativeMethods.GW_HWNDPREV);
+            int guard = 0;
+            while (cur != 0 && guard++ < 256)
+            {
+                if (cur != ignoreHwnd &&
+                    NativeMethods.IsWindowVisible(cur) &&
+                    !NativeMethods.IsIconic(cur) &&
+                    !IsCloaked(cur))
+                {
+                    nint exStyle = NativeMethods.GetWindowLongPtr(cur, NativeMethods.GWL_EXSTYLE);
+                    bool isTranslucent = false;
+                    if ((exStyle & NativeMethods.WS_EX_LAYERED) != 0)
+                    {
+                        if (NativeMethods.GetLayeredWindowAttributes(cur, out _, out byte alpha, out uint flags))
+                        {
+                            if ((flags & NativeMethods.LWA_ALPHA) != 0 && alpha < 250)
+                            {
+                                isTranslucent = true;
+                            }
+                        }
+                        else
+                        {
+                            // Per-pixel layered window (UpdateLayeredWindow) may be transparent/shaped; do not assume opaque.
+                            isTranslucent = true;
+                        }
+                    }
+
+                    if (!isTranslucent &&
+                        (TryGetExtendedFrameBounds(cur, out var otherRect) || NativeMethods.GetWindowRect(cur, out otherRect)) &&
+                        otherRect.Right > targetRect.Left &&
+                        otherRect.Left < targetRect.Right &&
+                        otherRect.Bottom > targetRect.Top &&
+                        otherRect.Top < targetRect.Bottom)
+                    {
+                        nint otherRgn = NativeMethods.CreateRectRgn(otherRect.Left, otherRect.Top, otherRect.Right, otherRect.Bottom);
+                        if (otherRgn != 0)
+                        {
+                            try
+                            {
+                                int rgnType = NativeMethods.CombineRgn(remainingRgn, remainingRgn, otherRgn, NativeMethods.RGN_DIFF);
+                                if (rgnType == NativeMethods.NULLREGION)
+                                {
+                                    return true;
+                                }
+                            }
+                            finally
+                            {
+                                NativeMethods.DeleteObject(otherRgn);
+                            }
+                        }
+                    }
+                }
+
+                cur = NativeMethods.GetWindow(cur, NativeMethods.GW_HWNDPREV);
+            }
+
+            return false;
+        }
+        finally
+        {
+            NativeMethods.DeleteObject(remainingRgn);
+        }
+    }
+
     /// <summary>Returns a normalized process name key (e.g. "chrome", "windowsterminal") for per-app settings.</summary>
     public static string? TryGetProcessKey(nint hwnd)
     {

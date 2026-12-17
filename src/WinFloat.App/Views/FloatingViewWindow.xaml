@@ -78,6 +78,20 @@
         <!-- Transparent pointer shield so clicks always route to RootGrid instead of InteractiveInputSink -->
         <Border Background="#01000000" />
 
+        <!-- Subtle top-edge pull indicator shown only in Interactive Mode while toolbar is hidden -->
+        <Border
+            x:Name="TopEdgeRevealHandle"
+            Width="38"
+            Height="3"
+            Margin="0,3,0,0"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Top"
+            CornerRadius="2"
+            Background="{ThemeResource TextFillColorPrimaryBrush}"
+            Opacity="0.35"
+            IsHitTestVisible="False"
+            Visibility="Collapsed" />
+
         <!-- Top Fluent capsule toolbar (shown after 100ms hover, hidden after 200ms leave) -->
         <Border
             x:Name="HoverToolbar"
@@ -330,6 +344,27 @@
                 <ScalarTransition Duration="0:0:0.15" />
             </Border.OpacityTransition>
             <TextBlock x:Name="KeepAliveHintText" FontSize="11" VerticalAlignment="Center" />
+        </Border>
+
+        <!-- Clickable prompt shown when source window becomes occluded/cloaked and stops updating frames -->
+        <Border
+            x:Name="OccludedFreezePill"
+            Margin="8"
+            Padding="9,4"
+            HorizontalAlignment="Left"
+            VerticalAlignment="Bottom"
+            CornerRadius="10"
+            Background="{ThemeResource AcrylicBackgroundFillColorDefaultBrush}"
+            BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
+            BorderThickness="1"
+            Visibility="Collapsed"
+            Tapped="OnOccludedFreezePillTapped">
+            <TextBlock
+                x:Name="OccludedFreezeText"
+                FontSize="11"
+                FontWeight="SemiBold"
+                VerticalAlignment="Center"
+                Text="⚡ 源窗口被遮挡已静帧 · 点击保活" />
         </Border>
 
         <!-- Centered UIPI access denied notice -->

@@ -31,6 +31,8 @@ public sealed class WgcWindowCaptureSource : ICaptureSource
 
     private SizeInt32 _lastSize;
     private long _lastFrameTimestamp;
+    private long _totalFramesArrived;
+    private long _lastFrameArrivalTicks;
     private int _targetFps;
     private bool _isPaused;
     private NormalizedRect _cropRect;
@@ -97,6 +99,9 @@ public sealed class WgcWindowCaptureSource : ICaptureSource
             }
         }
     }
+
+    public long TotalFramesArrived => Interlocked.Read(ref _totalFramesArrived);
+    public long LastFrameArrivalTicks => Interlocked.Read(ref _lastFrameArrivalTicks);
 
     public event Action<CanvasBitmap, SizeInt32>? FrameReady;
     public event Action<SourceState>? StateChanged;
@@ -274,6 +279,9 @@ public sealed class WgcWindowCaptureSource : ICaptureSource
         {
             return;
         }
+
+        Interlocked.Increment(ref _totalFramesArrived);
+        Interlocked.Exchange(ref _lastFrameArrivalTicks, Stopwatch.GetTimestamp());
 
         CanvasDevice device;
         bool shouldRecreatePool = false;

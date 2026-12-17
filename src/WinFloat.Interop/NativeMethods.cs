@@ -14,6 +14,7 @@ public static partial class NativeMethods
     public const nint WS_EX_APPWINDOW = 0x00040000;
     public const nint WS_EX_TOPMOST = 0x00000008;
     public const nint WS_EX_LAYERED = 0x00080000;
+    public const nint WS_EX_NOREDIRECTIONBITMAP = 0x00200000;
 
     public const uint WS_POPUP = 0x80000000;
     public const uint CS_VREDRAW = 0x0001;
@@ -142,6 +143,11 @@ public static partial class NativeMethods
 
     public const uint SWP_FRAMECHANGED = 0x0020;
 
+    public const uint GW_HWNDPREV = 3;
+    public const int NULLREGION = 1;
+
+    public static readonly nint HWND_TOP = 0;
+    public static readonly nint HWND_BOTTOM = 1;
     public static readonly nint HWND_TOPMOST = -1;
     public static readonly nint HWND_NOTOPMOST = -2;
 
@@ -267,6 +273,13 @@ public static partial class NativeMethods
     [LibraryImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool SetLayeredWindowAttributes(nint hWnd, uint crKey, byte bAlpha, uint dwFlags);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool GetLayeredWindowAttributes(nint hwnd, out uint pcrKey, out byte pbAlpha, out uint pdwFlags);
+
+    [LibraryImport("user32.dll")]
+    public static partial nint GetWindow(nint hWnd, uint uCmd);
 
     [LibraryImport("user32.dll")]
     public static partial int SetWindowRgn(nint hWnd, nint hRgn, [MarshalAs(UnmanagedType.Bool)] bool bRedraw);

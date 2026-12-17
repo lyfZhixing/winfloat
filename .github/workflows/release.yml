@@ -42,27 +42,65 @@ jobs:
           Compress-Archive -Path "publish/win-x64/*" -DestinationPath $zipName -Force
           echo "ZIP_NAME=$zipName" >> $env:GITHUB_ENV
 
+      - name: Generate Release Notes
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $zipName = $env:ZIP_NAME
+
+          # Prefer annotated tag message if provided; otherwise build changelog from commits since previous v* tag.
+          $tagNotes = (git for-each-ref "refs/tags/$tag" --format="%(contents)") -join "`n"
+          $tagNotes = $tagNotes.Trim()
+
+          $allTags = @(git tag --sort=-v:refname "v*")
+          $prevTag = $null
+          $idx = [Array]::IndexOf($allTags, $tag)
+          if ($idx -ge 0 -and ($idx + 1) -lt $allTags.Length) {
+            $prevTag = $allTags[$idx + 1]
+          }
+
+          $commitLines = if ($prevTag) {
+            @(git log "$prevTag..$tag" --pretty=format:"- %s (%h)" --no-merges)
+          } else {
+            @(git log -n 10 --pretty=format:"- %s (%h)" --no-merges)
+          }
+          $commitsSection = ($commitLines -join "`n").Trim()
+
+          $sb = [System.Text.StringBuilder]::new()
+          [void]$sb.AppendLine("## WinFloat $tag")
+          [void]$sb.AppendLine()
+          [void]$sb.AppendLine("> 当前处于 Alpha 测试阶段，功能尚在持续完善中，欢迎提交 Issue 反馈。")
+          [void]$sb.AppendLine()
+
+          if (-not [string]::IsNullOrWhiteSpace($tagNotes)) {
+            [void]$sb.AppendLine("### 更新内容")
+            [void]$sb.AppendLine($tagNotes)
+            [void]$sb.AppendLine()
+          }
+
+          if (-not [string]::IsNullOrWhiteSpace($commitsSection)) {
+            [void]$sb.AppendLine("### 提交记录")
+            [void]$sb.AppendLine($commitsSection)
+            [void]$sb.AppendLine()
+          }
+
+          if ($prevTag) {
+            [void]$sb.AppendLine("**Full Changelog**: https://github.com/${{ github.repository }}/compare/$prevTag...$tag")
+            [void]$sb.AppendLine()
+          }
+
+          [void]$sb.AppendLine("### 运行方式")
+          [void]$sb.AppendLine("Windows 10/11 零依赖独立版（已内置 .NET 10 与 Windows App SDK 运行时），解压 ``$zipName`` 后直接双击运行 ``WinFloat.App.exe``（需 Windows 10 19041+ / Windows 11 x64）。")
+
+          Set-Content -Path "release_notes.md" -Value $sb.ToString() -Encoding UTF8
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           name: WinFloat ${{ github.ref_name }}
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: ${{ env.ZIP_NAME }}
-          body: |
-            ## WinFloat ${{ github.ref_name }}
-
-            > 当前处于 Alpha 测试阶段，功能尚在持续完善中，欢迎提交 Issue 反馈。
-
-            Windows 10/11 轻量级任意窗口/局部区域置顶悬浮视窗（**零依赖独立版**，已内置 .NET 10 与 Windows App SDK 运行时，解压即用）。
-
-            ### 核心功能
-            - **全局快捷键**：`Ctrl+Shift+F` 全屏选窗/拖拽镂空框选，`Ctrl+Shift+H` 老板键一键隐藏/显示全部悬浮窗
-            - **实时零拷贝渲染**：基于 WGC (`Windows.Graphics.Capture`) + Win2D 独立 `CanvasDevice`，支持多悬浮窗共存与无边框圆角置顶
-            - **悬浮窗交互**：按住自由拖动、等比例缩放、`Ctrl+滚轮` 调节纯内容透明度、5 档帧率切换（1/5/15/30/60 fps）与画面暂停
-            - **后台保活（收纳源窗口）**：顶栏闪电按钮/右键菜单一键将源窗口锚定至屏幕边缘 1px（防遮挡/最小化/切虚拟桌面静帧），双击画面或点击徽标一键唤醒，支持崩溃后自动归位
-
-            ### 运行方式
-            解压 `${{ env.ZIP_NAME }}` 后直接双击运行 `WinFloat.App.exe`（无需安装 .NET 或 Windows App Runtime，仅需 Windows 10 19041+ / Windows 11 x64）。
+          body_path: release_notes.md
 
       - name: Sync repository and Release to Gitee
         shell: pwsh
@@ -84,16 +122,7 @@ jobs:
           git -c "http.https://gitee.com/.extraHeader=Authorization: Basic $basic" push "https://gitee.com/$owner/$repo.git" "refs/tags/$tag" --force
 
           # 2. Create or fetch Gitee Release for this tag
-          $notes = @"
-          ## WinFloat $tag
-
-          > 当前处于 Alpha 测试阶段，功能尚在持续完善中，欢迎提交 Issue 反馈。
-
-          Windows 10/11 轻量级任意窗口/局部区域置顶悬浮视窗（**零依赖独立版**，已内置 .NET 10 与 Windows App SDK 运行时，解压即用）。
-
-          ### 运行方式
-          解压 ``$zipPath`` 后直接双击运行 ``WinFloat.App.exe``（无需安装 .NET 或 Windows App Runtime，仅需 Windows 10 19041+ / Windows 11 x64）。
-          "@
+          $notes = Get-Content -Path "release_notes.md" -Raw -Encoding UTF8
           $isPre = if ($tag -match '-') { 'true' } else { 'false' }
           $relId = $null
           try {

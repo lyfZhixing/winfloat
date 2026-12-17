@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -41,10 +42,18 @@ public sealed partial class FloatingViewWindow : Window
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _hoverHideTimer;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _toastHideTimer;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _keepAliveTimer;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _healthMonitorTimer;
 
     private int _openFlyoutCount;
     private bool _isPointerInside;
     private bool _isToolbarVisible;
+    private bool _isOccludedFreezePromptVisible;
+    private long _lastActiveUnoccludedTicks;
+    private long _occludedSinceTicks;
+    private long _keepAliveEnabledTicks;
+    private long _framesAtKeepAliveEnable;
+    private bool _wasActiveBeforeKeepAlive;
+    private bool _hasCheckedKeepAliveFallback;
     private bool _isPointerDown;
     private bool _isDraggingWindow;
     private bool _isInteractiveMode;
@@ -115,9 +124,27 @@ public sealed partial class FloatingViewWindow : Window
         _hoverHideTimer.IsRepeating = false;
         _hoverHideTimer.Tick += (_, _) =>
         {
-            if (!_isPointerInside && _openFlyoutCount == 0)
+            if (_openFlyoutCount != 0)
+            {
+                return;
+            }
+
+            if (!_isPointerInside)
             {
                 SetToolbarVisible(false);
+                return;
+            }
+
+            if (_isInteractiveMode &&
+                NativeMethods.GetCursorPos(out var curPt) &&
+                NativeMethods.GetWindowRect(_hwnd, out var curRect))
+            {
+                double dpiScale = NativeMethods.GetDpiScaleForWindow(_hwnd);
+                double toolbarKeepPx = Math.Max(48.0, (HoverToolbar.ActualHeight > 0 ? HoverToolbar.ActualHeight + 16.0 : 48.0) * dpiScale);
+                if (curPt.Y - curRect.Top > toolbarKeepPx)
+                {
+                    SetToolbarVisible(false);
+                }
             }
         };
 
@@ -137,6 +164,11 @@ public sealed partial class FloatingViewWindow : Window
                 _sourceKeepAlive.Maintain(_hwnd);
             }
         };
+
+        _healthMonitorTimer = DispatcherQueue.CreateTimer();
+        _healthMonitorTimer.Interval = TimeSpan.FromMilliseconds(500);
+        _healthMonitorTimer.IsRepeating = true;
+        _healthMonitorTimer.Tick += OnHealthMonitorTick;
 
         _messageMonitor = new WindowMessageMonitor(_hwnd);
         _messageMonitor.WindowMessageReceived += OnWindowMessageReceived;
@@ -164,6 +196,7 @@ public sealed partial class FloatingViewWindow : Window
         Closed += OnWindowClosed;
 
         _captureSource.Start();
+        _healthMonitorTimer.Start();
         UpdateStatusBadge(_captureSource.State);
 
         if (_options.KeepSourceAlive)
@@ -274,6 +307,7 @@ public sealed partial class FloatingViewWindow : Window
         int percent = (int)Math.Round(Math.Clamp(_options.ContentOpacity, 0.2f, 1.0f) * 100.0);
         OpacityLabel.Text = LocalizationService.Format("Float.Opacity.Label", percent);
         AccessDeniedText.Text = LocalizationService.Get("Float.AccessDenied");
+        OccludedFreezeText.Text = LocalizationService.Get("Float.Badge.OccludedFreeze");
 
         if (_captureSource is not null)
         {
@@ -431,6 +465,7 @@ public sealed partial class FloatingViewWindow : Window
         {
             StatusBadge.Visibility = Visibility.Collapsed;
             KeepAliveHintPill.Visibility = Visibility.Collapsed;
+            SetOccludedFreezePromptVisible(false);
             AccessDeniedOverlay.Visibility = Visibility.Visible;
             return;
         }
@@ -440,6 +475,7 @@ public sealed partial class FloatingViewWindow : Window
             StatusBadgeText.Text = LocalizationService.Get("Float.Badge.Paused");
             StatusBadge.Visibility = Visibility.Visible;
             KeepAliveHintPill.Visibility = Visibility.Collapsed;
+            SetOccludedFreezePromptVisible(false);
             return;
         }
 
@@ -449,12 +485,14 @@ public sealed partial class FloatingViewWindow : Window
                 StatusBadgeText.Text = LocalizationService.Get("Float.Badge.Minimized");
                 StatusBadge.Visibility = Visibility.Visible;
                 KeepAliveHintPill.Visibility = Visibility.Collapsed;
+                SetOccludedFreezePromptVisible(false);
                 break;
             case SourceState.Closed:
                 StatusBadgeText.Text = LocalizationService.Get("Float.Badge.Closed");
                 StatusBadgeCloseButton.Visibility = Visibility.Visible;
                 StatusBadge.Visibility = Visibility.Visible;
                 KeepAliveHintPill.Visibility = Visibility.Collapsed;
+                SetOccludedFreezePromptVisible(false);
                 break;
             default:
                 StatusBadge.Visibility = Visibility.Collapsed;
@@ -465,6 +503,14 @@ public sealed partial class FloatingViewWindow : Window
 
     private void UpdateKeepAliveHintPill()
     {
+        if (_isOccludedFreezePromptVisible)
+        {
+            KeepAliveHintPill.Opacity = 0.0;
+            KeepAliveHintPill.IsHitTestVisible = false;
+            KeepAliveHintPill.Visibility = Visibility.Collapsed;
+            return;
+        }
+
         if (_isInteractiveMode)
         {
             KeepAliveHintText.Text = _sourceKeepAlive.IsEnabled
@@ -503,10 +549,110 @@ public sealed partial class FloatingViewWindow : Window
         _isToolbarVisible = visible;
         HoverToolbar.Opacity = visible ? 1.0 : 0.0;
         HoverToolbar.IsHitTestVisible = visible;
+        UpdateTopEdgeHandleVisual();
         if (StatusBadge.Visibility != Visibility.Visible)
         {
             UpdateKeepAliveHintPill();
         }
+    }
+
+    private void UpdateTopEdgeHandleVisual()
+    {
+        TopEdgeRevealHandle.Visibility = _isInteractiveMode && !_isToolbarVisible
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    private void SetOccludedFreezePromptVisible(bool visible)
+    {
+        if (_isOccludedFreezePromptVisible == visible)
+        {
+            return;
+        }
+
+        _isOccludedFreezePromptVisible = visible;
+        OccludedFreezePill.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (visible)
+        {
+            KeepAliveHintPill.Visibility = Visibility.Collapsed;
+        }
+        else if (StatusBadge.Visibility != Visibility.Visible)
+        {
+            UpdateKeepAliveHintPill();
+        }
+    }
+
+    private static double SecondsSince(long ticks)
+        => ticks <= 0 ? double.PositiveInfinity : (Stopwatch.GetTimestamp() - ticks) / (double)Stopwatch.Frequency;
+
+    private void OnHealthMonitorTick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
+    {
+        if (_isDisposed || _isSuspendedByVisibility || _options.IsPaused || _captureSource.State != SourceState.Active)
+        {
+            _occludedSinceTicks = 0;
+            SetOccludedFreezePromptVisible(false);
+            return;
+        }
+
+        // 1. Dynamic fallback: if EdgeAnchor keep-alive stalled an active window (likely unrecognized GDI app),
+        // automatically downgrade to InScreenBottom so off-screen clipping stops blocking repaints.
+        if (_sourceKeepAlive.IsEnabled)
+        {
+            _occludedSinceTicks = 0;
+            SetOccludedFreezePromptVisible(false);
+
+            if (_wasActiveBeforeKeepAlive &&
+                !_hasCheckedKeepAliveFallback &&
+                _sourceKeepAlive.ActiveMode == KeepAliveMode.EdgeAnchor &&
+                SecondsSince(_keepAliveEnabledTicks) >= 2.0)
+            {
+                _hasCheckedKeepAliveFallback = true;
+                if (_captureSource.TotalFramesArrived == _framesAtKeepAliveEnable &&
+                    _sourceKeepAlive.FallbackToInScreenBottom())
+                {
+                    ShowToast(LocalizationService.Get("Float.Toast.KeepAliveFallback"), 1800);
+                }
+            }
+
+            return;
+        }
+
+        // 2. Occlusion-freeze detection: prompt user to enable Keep-Alive only when a previously active
+        // window becomes occluded/cloaked and actually stops emitting frames.
+        bool isOccluded = Win32WindowHelper.IsWindowOccludedOrCloaked(_selection.TargetHwnd, ignoreHwnd: _hwnd);
+        long now = Stopwatch.GetTimestamp();
+
+        if (!isOccluded)
+        {
+            _occludedSinceTicks = 0;
+            if (_captureSource.TotalFramesArrived >= 3 && SecondsSince(_captureSource.LastFrameArrivalTicks) <= 3.0)
+            {
+                _lastActiveUnoccludedTicks = now;
+            }
+
+            SetOccludedFreezePromptVisible(false);
+            return;
+        }
+
+        if (_occludedSinceTicks == 0)
+        {
+            _occludedSinceTicks = now;
+        }
+
+        bool wasRecentlyActive = _lastActiveUnoccludedTicks > 0
+            && (_occludedSinceTicks - _lastActiveUnoccludedTicks) / (double)Stopwatch.Frequency <= 10.0;
+        bool occludedLongEnough = SecondsSince(_occludedSinceTicks) >= 1.8;
+        bool framesStalled = SecondsSince(_captureSource.LastFrameArrivalTicks) >= 1.8;
+
+        SetOccludedFreezePromptVisible(wasRecentlyActive && occludedLongEnough && framesStalled);
+    }
+
+    private void OnOccludedFreezePillTapped(object sender, TappedRoutedEventArgs e)
+    {
+        _isTemporarilyWoken = false;
+        SetOccludedFreezePromptVisible(false);
+        SetKeepSourceAlive(true, showToast: true, persistPreference: true);
+        e.Handled = true;
     }
 
     private void UpdatePauseVisual()
@@ -551,9 +697,62 @@ public sealed partial class FloatingViewWindow : Window
     private void OnRootPointerEntered(object sender, PointerRoutedEventArgs e)
     {
         _isPointerInside = true;
+        if (_isInteractiveMode)
+        {
+            if (NativeMethods.GetCursorPos(out var curPt) && NativeMethods.GetWindowRect(_hwnd, out var curRect))
+            {
+                UpdateInteractiveToolbarByCursor(curPt, curRect);
+            }
+            return;
+        }
+
         _hoverHideTimer.Stop();
         _hoverShowTimer.Stop();
         _hoverShowTimer.Start();
+    }
+
+    private void UpdateInteractiveToolbarByCursor(NativeMethods.POINT cursorPt, NativeMethods.RECT winRect)
+    {
+        if (!_isInteractiveMode || _isForwardingPointer || _isPointerDown)
+        {
+            return;
+        }
+
+        double dpiScale = NativeMethods.GetDpiScaleForWindow(_hwnd);
+        int localY = cursorPt.Y - winRect.Top;
+        double topRevealPx = Math.Max(8.0, 8.0 * dpiScale);
+        double toolbarKeepPx = Math.Max(48.0, (HoverToolbar.ActualHeight > 0 ? HoverToolbar.ActualHeight + 16.0 : 48.0) * dpiScale);
+
+        if (!_isToolbarVisible)
+        {
+            if (localY >= 0 && localY <= topRevealPx)
+            {
+                _hoverHideTimer.Stop();
+                if (!_hoverShowTimer.IsRunning)
+                {
+                    _hoverShowTimer.Start();
+                }
+            }
+            else
+            {
+                _hoverShowTimer.Stop();
+            }
+        }
+        else
+        {
+            if (localY > toolbarKeepPx && _openFlyoutCount == 0)
+            {
+                _hoverShowTimer.Stop();
+                if (!_hoverHideTimer.IsRunning)
+                {
+                    _hoverHideTimer.Start();
+                }
+            }
+            else
+            {
+                _hoverHideTimer.Stop();
+            }
+        }
     }
 
     private void OnRootPointerExited(object sender, PointerRoutedEventArgs e)
@@ -663,6 +862,10 @@ public sealed partial class FloatingViewWindow : Window
             {
                 int hoverEdge = HitTestResizeEdge(currentPt, curRect);
                 UpdateCursorShape(GetCursorForResizeEdge(hoverEdge));
+                if (_isInteractiveMode)
+                {
+                    UpdateInteractiveToolbarByCursor(currentPt, curRect);
+                }
             }
             return;
         }
@@ -888,11 +1091,22 @@ public sealed partial class FloatingViewWindow : Window
 
         if (enabled)
         {
+            _hoverShowTimer.Stop();
+            if (_openFlyoutCount == 0)
+            {
+                SetToolbarVisible(false);
+            }
+            else
+            {
+                UpdateTopEdgeHandleVisual();
+            }
+
             InteractiveInputSink.Focus(FocusState.Programmatic);
             ShowToast(LocalizationService.Get("Float.Toast.InteractOn"), 1400);
         }
         else
         {
+            UpdateTopEdgeHandleVisual();
             _isImeComposing = false;
             _imeCompositionLength = 0;
             _suppressInputSinkTextChanged = true;
@@ -1087,6 +1301,10 @@ public sealed partial class FloatingViewWindow : Window
     {
         if (enable)
         {
+            _wasActiveBeforeKeepAlive = _captureSource.TotalFramesArrived >= 3 && SecondsSince(_captureSource.LastFrameArrivalTicks) <= 3.0;
+            _framesAtKeepAliveEnable = _captureSource.TotalFramesArrived;
+            _hasCheckedKeepAliveFallback = false;
+
             bool ok = _sourceKeepAlive.Enable();
             if (!ok)
             {
@@ -1100,9 +1318,11 @@ public sealed partial class FloatingViewWindow : Window
                 return;
             }
 
+            _keepAliveEnabledTicks = Stopwatch.GetTimestamp();
             _options.KeepSourceAlive = true;
             KeepAliveButton.IsChecked = true;
             KeepAliveMenuItem.IsChecked = true;
+            SetOccludedFreezePromptVisible(false);
             _keepAliveTimer.Start();
             UpdateStatusBadge(_captureSource.State);
             if (persistPreference)
@@ -1112,7 +1332,10 @@ public sealed partial class FloatingViewWindow : Window
 
             if (showToast)
             {
-                ShowToast(LocalizationService.Get(persistPreference ? "Float.Toast.KeepAliveOnSaved" : "Float.Toast.KeepAliveOn"), 1200);
+                string toastKey = _sourceKeepAlive.ActiveMode == KeepAliveMode.InScreenBottom
+                    ? "Float.Toast.KeepAliveInScreen"
+                    : (persistPreference ? "Float.Toast.KeepAliveOnSaved" : "Float.Toast.KeepAliveOn");
+                ShowToast(LocalizationService.Get(toastKey), 1400);
             }
         }
         else
@@ -1290,6 +1513,7 @@ public sealed partial class FloatingViewWindow : Window
         _hoverHideTimer.Stop();
         _toastHideTimer.Stop();
         _keepAliveTimer.Stop();
+        _healthMonitorTimer.Stop();
         _sourceKeepAlive.Dispose();
 
         _messageMonitor.WindowMessageReceived -= OnWindowMessageReceived;
