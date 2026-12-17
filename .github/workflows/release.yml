@@ -48,11 +48,17 @@ jobs:
           $tag = "${{ github.ref_name }}"
           $zipName = $env:ZIP_NAME
 
-          # Prefer annotated tag message if provided; otherwise build changelog from commits since previous v* tag.
-          $tagNotes = (git for-each-ref "refs/tags/$tag" --format="%(contents)") -join "`n"
-          $tagNotes = $tagNotes.Trim()
+          # Ensure full annotated tag objects and all previous v* tags are fetched locally.
+          git fetch --tags --force
 
-          $allTags = @(git tag --sort=-v:refname "v*")
+          # Prefer annotated tag message if provided; otherwise build changelog from commits since previous v* tag.
+          $tagType = (git cat-file -t "refs/tags/$tag" 2>$null)
+          $tagNotes = ""
+          if ($tagType -eq "tag") {
+            $tagNotes = ((git for-each-ref "refs/tags/$tag" --format="%(contents)") -join "`n").Trim()
+          }
+
+          $allTags = @(git tag -l --sort=-v:refname "v*")
           $prevTag = $null
           $idx = [Array]::IndexOf($allTags, $tag)
           if ($idx -ge 0 -and ($idx + 1) -lt $allTags.Length) {
@@ -151,7 +157,12 @@ jobs:
             throw "Failed to create or fetch Gitee release for $tag"
           }
 
-          # 3. Upload standalone zip asset to Gitee Release
-          curl.exe -fsSL -X POST "https://gitee.com/api/v5/repos/$owner/$repo/releases/$relId/attach_files" `
+          # 3. Upload standalone zip asset to Gitee Release with retries (cross-region upload can drop)
+          Write-Host "Uploading $zipPath to Gitee release id=$relId..."
+          curl.exe -fSL --retry 4 --retry-delay 5 --retry-all-errors --connect-timeout 30 --max-time 600 `
+            -X POST "https://gitee.com/api/v5/repos/$owner/$repo/releases/$relId/attach_files" `
             -F "access_token=$($env:GITEE_TOKEN)" `
             -F "file=@$zipPath"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to upload $zipPath to Gitee release $tag (curl exit code $LASTEXITCODE)"
+          }
