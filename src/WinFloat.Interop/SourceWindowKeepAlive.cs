@@ -24,6 +24,9 @@ public sealed class SourceWindowKeepAlive : IDisposable
 {
     private static readonly object RegistrySync = new();
     private static readonly Dictionary<nint, StashedWindowState> StashedWindows = [];
+    // Tracks HWNDs that were originally normal app windows (without WS_EX_TOOLWINDOW) so rapid
+    // enable/disable cycles across virtual desktops can never persist a leaked WS_EX_TOOLWINDOW style.
+    private static readonly HashSet<nint> KnownNonToolWindows = [];
     private static readonly string StashFilePath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "WinFloat",
@@ -91,7 +94,7 @@ public sealed class SourceWindowKeepAlive : IDisposable
     /// or in-screen HWND_BOTTOM stashing (classic Win32 GDI apps such as CPU-Z).
     /// Returns false if the window cannot be manipulated (e.g. UIPI elevated window).
     /// </summary>
-    public bool Enable(KeepAliveMode? preferredMode = null)
+    public bool Enable(nint hostWindowHwnd = 0, KeepAliveMode? preferredMode = null)
     {
         if (_isDisposed || _isEnabled)
         {
@@ -122,6 +125,15 @@ public sealed class SourceWindowKeepAlive : IDisposable
 
             nint origStyle = NativeMethods.GetWindowLongPtr(_targetHwnd, NativeMethods.GWL_STYLE);
             nint origExStyle = NativeMethods.GetWindowLongPtr(_targetHwnd, NativeMethods.GWL_EXSTYLE);
+            if ((origExStyle & NativeMethods.WS_EX_TOOLWINDOW) == 0)
+            {
+                KnownNonToolWindows.Add(_targetHwnd);
+            }
+            else if (KnownNonToolWindows.Contains(_targetHwnd))
+            {
+                // Guard against a previously leaked WS_EX_TOOLWINDOW from rapid desktop/toggle races.
+                origExStyle &= ~NativeMethods.WS_EX_TOOLWINDOW;
+            }
             if (!NativeMethods.GetWindowRect(_targetHwnd, out var origRect))
             {
                 return false;
@@ -263,6 +275,23 @@ public sealed class SourceWindowKeepAlive : IDisposable
                             origHeight,
                             NativeMethods.SWP_NOACTIVATE);
                     }
+                }
+
+                // If Keep-Alive was enabled while the user is on a different virtual desktop (source is cloaked),
+                // immediately uncloak and wake DWM/Chromium rendering without waiting for Maintain() or a focus click.
+                if (Win32WindowHelper.IsCloaked(_targetHwnd))
+                {
+                    TryMoveToCurrentVirtualDesktop(_targetHwnd, hostWindowHwnd);
+                    NativeMethods.ShowWindow(_targetHwnd, NativeMethods.SW_SHOWNOACTIVATE);
+                    NativeMethods.SetWindowPos(
+                        _targetHwnd,
+                        NativeMethods.HWND_TOPMOST,
+                        targetX,
+                        targetY,
+                        origWidth,
+                        origHeight,
+                        NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW | NativeMethods.SWP_FRAMECHANGED);
+                    NativeMethods.InvalidateRect(_targetHwnd, 0, false);
                 }
             }
 
@@ -420,6 +449,7 @@ public sealed class SourceWindowKeepAlive : IDisposable
                 NativeMethods.SetWindowLongPtr(_targetHwnd, NativeMethods.GWL_EXSTYLE, desiredEx);
             }
 
+            NativeMethods.ShowWindow(_targetHwnd, NativeMethods.SW_SHOWNOACTIVATE);
             NativeMethods.SetWindowPos(
                 _targetHwnd,
                 NativeMethods.HWND_TOPMOST,
@@ -427,7 +457,8 @@ public sealed class SourceWindowKeepAlive : IDisposable
                 state.AnchorY,
                 state.OrigWidth,
                 state.OrigHeight,
-                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
+                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW | NativeMethods.SWP_FRAMECHANGED);
+            NativeMethods.InvalidateRect(_targetHwnd, 0, false);
         }
     }
 
@@ -480,18 +511,20 @@ public sealed class SourceWindowKeepAlive : IDisposable
     {
         nint hwnd = state.Hwnd;
 
-        // 1. Restore original extended style (removes WS_EX_TOOLWINDOW and strips WS_EX_TOPMOST so
-        // fullscreen browser videos or stashed windows never stay stuck always-on-top after restore).
+        // 1. Restore original extended style (always strip WS_EX_TOPMOST, and strip WS_EX_TOOLWINDOW
+        // unless the window was genuinely a tool window before WinFloat ever touched it).
+        bool shouldStripToolWindow = KnownNonToolWindows.Contains(hwnd)
+            || (state.OrigExStyle & NativeMethods.WS_EX_TOOLWINDOW) == 0;
         nint restoredExStyle = state.OrigExStyle & ~NativeMethods.WS_EX_TOPMOST;
-        NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, restoredExStyle);
-
-        // 2. Restore taskbar tab and attempt to return the window to its original virtual desktop.
-        TrySetTaskbarTab(hwnd, visible: true);
-        if (state.OrigDesktopId != Guid.Empty)
+        if (shouldStripToolWindow)
         {
-            TryMoveWindowToDesktopId(hwnd, state.OrigDesktopId);
+            restoredExStyle &= ~NativeMethods.WS_EX_TOOLWINDOW;
         }
 
+        NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, restoredExStyle);
+
+        // 2. Apply SWP_FRAMECHANGED and restore bounds BEFORE calling ITaskbarList::AddTab so
+        // Explorer Shell sees the updated non-tool-window style and properly restores the taskbar icon.
         if (state.WasMaximized)
         {
             // Restore normal bounds first (without WS_MAXIMIZE set yet), then properly maximize via ShowWindow/SetWindowPlacement.
@@ -528,8 +561,15 @@ public sealed class SourceWindowKeepAlive : IDisposable
             NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWNOACTIVATE);
         }
 
-        // 3. Final safety pass: explicitly demote to HWND_NOTOPMOST after ShowWindow/SetWindowPlacement
-        // so fullscreen browser windows cannot remain stuck in the topmost Z-order band.
+        // 3. Final safety pass: explicitly demote to HWND_NOTOPMOST and verify WS_EX_TOOLWINDOW
+        // did not remain stuck (a stuck WS_EX_TOOLWINDOW causes a window to appear on all virtual
+        // desktops, vanish from the taskbar, and minimize into a tiny bar at the bottom-left corner).
+        nint curExAfter = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE);
+        if (shouldStripToolWindow && (curExAfter & NativeMethods.WS_EX_TOOLWINDOW) != 0)
+        {
+            NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, curExAfter & ~NativeMethods.WS_EX_TOOLWINDOW);
+        }
+
         NativeMethods.SetWindowPos(
             hwnd,
             NativeMethods.HWND_NOTOPMOST,
@@ -537,10 +577,19 @@ public sealed class SourceWindowKeepAlive : IDisposable
             0,
             0,
             0,
-            NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+            NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
 
-        bool topMostAfter = (NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE) & NativeMethods.WS_EX_TOPMOST) != 0;
-        AppLog.Info($"SourceWindowKeepAlive restored hwnd=0x{hwnd:X}, wasMax={state.WasMaximized}, topMostAfter={topMostAfter}, rect=({state.OrigRect.Left},{state.OrigRect.Top},{state.OrigRect.Right},{state.OrigRect.Bottom})");
+        // 4. Restore taskbar tab AFTER SWP_FRAMECHANGED, and attempt to return to original virtual desktop.
+        TrySetTaskbarTab(hwnd, visible: true);
+        if (state.OrigDesktopId != Guid.Empty)
+        {
+            TryMoveWindowToDesktopId(hwnd, state.OrigDesktopId);
+        }
+
+        nint finalEx = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE);
+        bool topMostAfter = (finalEx & NativeMethods.WS_EX_TOPMOST) != 0;
+        bool toolWinAfter = (finalEx & NativeMethods.WS_EX_TOOLWINDOW) != 0;
+        AppLog.Info($"SourceWindowKeepAlive restored hwnd=0x{hwnd:X}, wasMax={state.WasMaximized}, topMostAfter={topMostAfter}, toolWinAfter={toolWinAfter}, rect=({state.OrigRect.Left},{state.OrigRect.Top},{state.OrigRect.Right},{state.OrigRect.Bottom})");
     }
 
     private static void TrySetTaskbarTab(nint hwnd, bool visible)

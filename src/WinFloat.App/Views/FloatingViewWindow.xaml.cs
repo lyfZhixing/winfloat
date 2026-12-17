@@ -1305,7 +1305,7 @@ public sealed partial class FloatingViewWindow : Window
             _framesAtKeepAliveEnable = _captureSource.TotalFramesArrived;
             _hasCheckedKeepAliveFallback = false;
 
-            bool ok = _sourceKeepAlive.Enable();
+            bool ok = _sourceKeepAlive.Enable(_hwnd);
             if (!ok)
             {
                 _options.KeepSourceAlive = false;
