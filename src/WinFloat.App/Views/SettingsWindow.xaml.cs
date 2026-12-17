@@ -49,8 +49,8 @@ public sealed partial class SettingsWindow : Window
     private void ConfigureInitialSizeAndPosition()
     {
         var workArea = DisplayArea.Primary?.WorkArea ?? new RectInt32(0, 0, 1920, 1080);
-        int targetW = Math.Min(540, Math.Max(460, workArea.Width - 64));
-        int targetH = Math.Min(880, Math.Max(620, workArea.Height - 48));
+        int targetW = Math.Min(540, Math.Max(480, workArea.Width - 64));
+        int targetH = Math.Min(500, Math.Max(440, workArea.Height - 64));
         AppWindow.Resize(new SizeInt32(targetW, targetH));
 
         int vx = NativeMethods.GetSystemMetrics(NativeMethods.SM_XVIRTUALSCREEN);
@@ -90,10 +90,38 @@ public sealed partial class SettingsWindow : Window
         }
     }
 
-    /// <summary>Triggers an immediate GitHub/Gitee Release update check (used by the tray menu).</summary>
+    /// <summary>Switches to the Updates tab and triggers an immediate GitHub/Gitee Release update check.</summary>
     public void TriggerUpdateCheck()
     {
+        SelectCategoryTab(TabUpdates);
         _ = RunCheckForUpdateAsync();
+    }
+
+    private void SelectCategoryTab(SelectorBarItem target)
+    {
+        if (CategoryTabs is not null)
+        {
+            CategoryTabs.SelectedItem = target;
+        }
+        UpdateCategoryPanels(target.Tag?.ToString());
+    }
+
+    private void OnCategoryTabSelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        UpdateCategoryPanels((sender.SelectedItem as SelectorBarItem)?.Tag?.ToString());
+    }
+
+    private void UpdateCategoryPanels(string? tag)
+    {
+        if (GeneralPanel is null || DefaultsPanel is null || HotkeysPanel is null || UpdatesPanel is null)
+        {
+            return;
+        }
+
+        GeneralPanel.Visibility = tag == "general" || string.IsNullOrEmpty(tag) ? Visibility.Visible : Visibility.Collapsed;
+        DefaultsPanel.Visibility = tag == "defaults" ? Visibility.Visible : Visibility.Collapsed;
+        HotkeysPanel.Visibility = tag == "hotkeys" ? Visibility.Visible : Visibility.Collapsed;
+        UpdatesPanel.Visibility = tag == "updates" ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void LoadValues()
@@ -130,7 +158,11 @@ public sealed partial class SettingsWindow : Window
 
         Title = G("Settings.WindowTitle");
         HeadingText.Text = G("Settings.Heading");
-        GeneralSectionText.Text = G("Settings.Section.General");
+        TabGeneral.Text = G("Settings.Tab.General");
+        TabDefaults.Text = G("Settings.Tab.Defaults");
+        TabHotkeys.Text = G("Settings.Tab.Hotkeys");
+        TabUpdates.Text = G("Settings.Tab.Updates");
+
         LanguageLabel.Text = G("Settings.Language");
         ThemeLabel.Text = G("Settings.Theme");
         ThemeSystemItem.Content = G("Settings.Theme.System");
@@ -140,7 +172,6 @@ public sealed partial class SettingsWindow : Window
         StartupToggle.OnContent = onText;
         StartupToggle.OffContent = offText;
 
-        DefaultsSectionText.Text = G("Settings.Section.Defaults");
         DefaultFpsLabel.Text = G("Settings.DefaultFps");
         FpsSyncItem.Content = G("Settings.Fps.Sync");
         FpsCustomItem.Content = G("Settings.Fps.Custom");
@@ -163,13 +194,11 @@ public sealed partial class SettingsWindow : Window
         AllDesktopsToggle.OnContent = onText;
         AllDesktopsToggle.OffContent = offText;
 
-        HotkeysSectionText.Text = G("Settings.Section.Hotkeys");
         SelectionHotkeyBox.Header = G("Settings.Hotkey.Selection");
         SelectionHotkeyBox.PlaceholderText = G("Settings.Hotkey.SelectionPlaceholder");
         ToggleHotkeyBox.Header = G("Settings.Hotkey.Toggle");
         ToggleHotkeyBox.PlaceholderText = G("Settings.Hotkey.TogglePlaceholder");
 
-        UpdatesSectionText.Text = G("Settings.Section.Updates");
         CurrentVersionText.Text = string.Format(G("Settings.CurrentVersion"), GitHubUpdateService.GetCurrentVersion());
         CheckUpdateButton.Content = G("Settings.CheckUpdate");
         InstallUpdateButton.Content = G("Settings.InstallUpdate");
@@ -260,6 +289,7 @@ public sealed partial class SettingsWindow : Window
         if (!GlobalHotkeyService.TryParseHotkey(selHotkey, out _, out _) ||
             !GlobalHotkeyService.TryParseHotkey(togHotkey, out _, out _))
         {
+            SelectCategoryTab(TabHotkeys);
             SettingsErrorText.Text = LocalizationService.Get("Settings.Error.InvalidHotkey", _previewLanguage);
             SettingsErrorText.Visibility = Visibility.Visible;
             return;
@@ -271,6 +301,7 @@ public sealed partial class SettingsWindow : Window
         {
             if (!int.TryParse(CustomFpsTextBox.Text.Trim(), out int customFps) || customFps < 1 || customFps > 240)
             {
+                SelectCategoryTab(TabDefaults);
                 SettingsErrorText.Text = LocalizationService.Get("Settings.Error.InvalidFps", _previewLanguage);
                 SettingsErrorText.Visibility = Visibility.Visible;
                 return;

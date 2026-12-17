@@ -48,5 +48,6 @@ public partial class App : Application
         _keepAliveAnchorWindow?.Close();
         _keepAliveAnchorWindow = null;
         Exit();
+        Environment.Exit(0);
     }
 }

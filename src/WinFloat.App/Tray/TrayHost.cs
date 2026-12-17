@@ -1,5 +1,9 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Security.Principal;
 using System.Windows.Input;
 using H.NotifyIcon;
+using H.NotifyIcon.Core;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml.Controls;
@@ -31,10 +35,13 @@ public sealed class TrayHost : IDisposable
     private MenuFlyoutItem? _settingsItem;
     private MenuFlyoutItem? _checkUpdateItem;
     private ToggleMenuFlyoutItem? _startupItem;
+    private MenuFlyoutItem? _restartAsAdminItem;
     private MenuFlyoutItem? _exitItem;
     private SettingsWindow? _settingsWindow;
     private LanguagePickerWindow? _languagePickerWindow;
     private (int X, int Y)? _lastWindowPosition;
+    private bool _hasShownStartupNotification;
+    private bool _deferStartupNotificationUntilLanguagePicked;
 
     public TrayHost(FloatingSessionManager sessionManager, Action onExit)
     {
@@ -69,6 +76,8 @@ public sealed class TrayHost : IDisposable
             Command = CreateCommand(ToggleStartup)
         };
 
+        _restartAsAdminItem = new MenuFlyoutItem { Command = CreateCommand(RestartAsAdmin) };
+
         _exitItem = new MenuFlyoutItem { Command = CreateCommand(_onExit) };
 
         var menu = new MenuFlyout();
@@ -81,6 +90,8 @@ public sealed class TrayHost : IDisposable
         menu.Items.Add(_settingsItem);
         menu.Items.Add(_checkUpdateItem);
         menu.Items.Add(_startupItem);
+        menu.Items.Add(_restartAsAdminItem);
+        menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(_exitItem);
 
         // Register hotkeys first so they always work even if the shell tray icon needs a retry.
@@ -102,6 +113,7 @@ public sealed class TrayHost : IDisposable
             ContextFlyout = menu
         };
 
+        _deferStartupNotificationUntilLanguagePicked = needsFirstRunLanguagePick;
         TryCreateTrayIcon(attempt: 1);
 
         if (needsFirstRunLanguagePick)
@@ -128,7 +140,15 @@ public sealed class TrayHost : IDisposable
                 LocalizationService.SetLanguage(settings.Language);
                 UpdateMenuState();
             });
-        _languagePickerWindow.Closed += (_, _) => _languagePickerWindow = null;
+        _languagePickerWindow.Closed += (_, _) =>
+        {
+            _languagePickerWindow = null;
+            if (_deferStartupNotificationUntilLanguagePicked)
+            {
+                _deferStartupNotificationUntilLanguagePicked = false;
+                ShowStartupTrayNotification();
+            }
+        };
         _languagePickerWindow.Activate();
     }
 
@@ -143,6 +163,10 @@ public sealed class TrayHost : IDisposable
         {
             _taskbarIcon.ForceCreate(enablesEfficiencyMode: false);
             AppLog.Info($"TrayIcon ForceCreate succeeded (attempt={attempt}, IsCreated={_taskbarIcon.IsCreated})");
+            if (!_deferStartupNotificationUntilLanguagePicked)
+            {
+                ShowStartupTrayNotification();
+            }
         }
         catch (Exception ex)
         {
@@ -155,6 +179,76 @@ public sealed class TrayHost : IDisposable
                 retryTimer.Tick += (_, _) => TryCreateTrayIcon(attempt + 1);
                 retryTimer.Start();
             }
+        }
+    }
+
+    private void ShowStartupTrayNotification()
+    {
+        if (_hasShownStartupNotification || _taskbarIcon is null || !_taskbarIcon.IsCreated)
+        {
+            return;
+        }
+
+        _hasShownStartupNotification = true;
+        try
+        {
+            string title = LocalizationService.Get("Tray.Started.Title");
+            string msg = LocalizationService.Format("Tray.Started.Message", _sessionManager.Settings.Hotkeys.StartSelection);
+            _taskbarIcon.ShowNotification(title, msg, NotificationIcon.Info);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("ShowStartupTrayNotification failed", ex);
+        }
+    }
+
+    private static bool IsRunningAsAdministrator()
+    {
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            var principal = new WindowsPrincipal(identity);
+            return principal.IsInRole(WindowsBuiltInRole.Administrator);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void RestartAsAdmin()
+    {
+        if (IsRunningAsAdministrator())
+        {
+            return;
+        }
+
+        string? exePath = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(exePath))
+        {
+            return;
+        }
+
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = exePath,
+                WorkingDirectory = AppContext.BaseDirectory,
+                UseShellExecute = true,
+                Verb = "runas"
+            };
+            Process.Start(psi);
+            _onExit();
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            // User cancelled UAC prompt; keep running normally.
+            AppLog.Info("RestartAsAdmin cancelled by user (UAC)");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("RestartAsAdmin failed", ex);
         }
     }
 
@@ -337,6 +431,13 @@ public sealed class TrayHost : IDisposable
         {
             _startupItem.Text = LocalizationService.Get("Tray.Startup");
             _startupItem.IsChecked = _sessionManager.Settings.LaunchAtStartup || StartupHelper.IsEnabled();
+        }
+
+        if (_restartAsAdminItem is not null)
+        {
+            bool isAdmin = IsRunningAsAdministrator();
+            _restartAsAdminItem.Text = LocalizationService.Get(isAdmin ? "Tray.AlreadyAdmin" : "Tray.RestartAsAdmin");
+            _restartAsAdminItem.IsEnabled = !isAdmin;
         }
 
         if (_exitItem is not null)

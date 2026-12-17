@@ -150,30 +150,26 @@ public sealed class GitHubUpdateService
 
         try
         {
-            await DownloadFileAsync(update.DownloadUrl, zipPath, update.AssetSizeBytes, progress, ct);
+            await DownloadAndExtractAsync(update.DownloadUrl, zipPath, extractDir, update.AssetSizeBytes, progress, ct);
         }
         catch (Exception primaryEx) when (!ct.IsCancellationRequested && !string.IsNullOrWhiteSpace(update.FallbackDownloadUrl))
         {
-            AppLog.Error($"Primary download failed ({update.SourceName}), falling back to alternate mirror", primaryEx);
+            AppLog.Error($"Primary download/extract failed ({update.SourceName}), falling back to alternate mirror", primaryEx);
+            if (Directory.Exists(extractDir))
+            {
+                Directory.Delete(extractDir, recursive: true);
+            }
+            if (File.Exists(zipPath))
+            {
+                File.Delete(zipPath);
+            }
             progress?.Report(0.0);
-            await DownloadFileAsync(update.FallbackDownloadUrl!, zipPath, update.AssetSizeBytes, progress, ct);
+            await DownloadAndExtractAsync(update.FallbackDownloadUrl!, zipPath, extractDir, update.AssetSizeBytes, progress, ct);
         }
-
-        progress?.Report(0.96);
-        ZipFile.ExtractToDirectory(zipPath, extractDir, overwriteFiles: true);
 
         // Locate directory containing WinFloat.App.exe (handles both flat zip and single-folder zip).
-        string sourceDir = extractDir;
-        if (!File.Exists(Path.Combine(sourceDir, "WinFloat.App.exe")))
-        {
-            var foundExe = Directory.GetFiles(extractDir, "WinFloat.App.exe", SearchOption.AllDirectories).FirstOrDefault();
-            if (foundExe is null)
-            {
-                throw new InvalidOperationException(LocalizationService.Get("Update.Error.MissingExe"));
-            }
-
-            sourceDir = Path.GetDirectoryName(foundExe)!;
-        }
+        string sourceDir = LocateExtractedAppDir(extractDir)
+            ?? throw new InvalidOperationException(LocalizationService.Get("Update.Error.MissingExe"));
 
         string installDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         string scriptPath = Path.Combine(tempRoot, "apply_update.ps1");
@@ -187,10 +183,14 @@ public sealed class GitHubUpdateService
             $dst = '{{EscapePsSingleQuote(installDir)}}'
             $stage = '{{EscapePsSingleQuote(stageDir)}}'
 
-            try { Wait-Process -Id $targetPid -Timeout 15 } catch {}
-            Start-Sleep -Milliseconds 400
+            try { Wait-Process -Id $targetPid -Timeout 10 } catch {}
+            if (Get-Process -Id $targetPid -ErrorAction SilentlyContinue) {
+                try { Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue } catch {}
+                Start-Sleep -Milliseconds 500
+            }
+            Start-Sleep -Milliseconds 300
 
-            for ($attempt = 1; $attempt -le 5; $attempt++) {
+            for ($attempt = 1; $attempt -le 8; $attempt++) {
                 try {
                     Copy-Item -Path (Join-Path $src '*') -Destination $dst -Recurse -Force -ErrorAction Stop
                     break
@@ -220,6 +220,39 @@ public sealed class GitHubUpdateService
         });
 
         requestAppExit();
+    }
+
+    private static async Task DownloadAndExtractAsync(
+        string url,
+        string zipPath,
+        string extractDir,
+        long expectedBytes,
+        IProgress<double>? progress,
+        CancellationToken ct)
+    {
+        await DownloadFileAsync(url, zipPath, expectedBytes, progress, ct);
+        progress?.Report(0.96);
+
+        await Task.Run(() =>
+        {
+            ct.ThrowIfCancellationRequested();
+            ZipFile.ExtractToDirectory(zipPath, extractDir, overwriteFiles: true);
+            if (LocateExtractedAppDir(extractDir) is null)
+            {
+                throw new InvalidOperationException(LocalizationService.Get("Update.Error.MissingExe"));
+            }
+        }, ct);
+    }
+
+    private static string? LocateExtractedAppDir(string extractDir)
+    {
+        if (File.Exists(Path.Combine(extractDir, "WinFloat.App.exe")))
+        {
+            return extractDir;
+        }
+
+        var foundExe = Directory.GetFiles(extractDir, "WinFloat.App.exe", SearchOption.AllDirectories).FirstOrDefault();
+        return foundExe is not null ? Path.GetDirectoryName(foundExe) : null;
     }
 
     private static async Task<(ReleaseCandidate? Candidate, string? Error)> TryQueryProviderAsync(
@@ -275,6 +308,17 @@ public sealed class GitHubUpdateService
                         long size = asset.TryGetProperty("size", out var sProp) && sProp.ValueKind == JsonValueKind.Number ? sProp.GetInt64() : 0;
 
                         if (!name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(url))
+                        {
+                            continue;
+                        }
+
+                        // Ignore auto-generated source archives (e.g. Gitee's "v0.1.0-alpha.18.zip" before
+                        // the standalone binary asset finishes uploading).
+                        bool isReleasePackage = name.Contains("winfloat", StringComparison.OrdinalIgnoreCase)
+                            && (name.Contains("standalone", StringComparison.OrdinalIgnoreCase)
+                                || name.Contains("win-x64", StringComparison.OrdinalIgnoreCase)
+                                || name.Contains("win-arm64", StringComparison.OrdinalIgnoreCase));
+                        if (!isReleasePackage)
                         {
                             continue;
                         }
