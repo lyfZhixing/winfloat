@@ -175,14 +175,4 @@ jobs:
             throw "Failed to create or fetch Gitee release for $tag"
           }
 
-          Write-Host "Resolved Gitee release id=$relId for $tag"
-
-          # 3. Upload standalone zip asset to Gitee Release with retries (cross-region upload can drop)
-          Write-Host "Uploading $zipPath to Gitee release id=$relId..."
-          curl.exe -fSL --retry 4 --retry-delay 5 --retry-all-errors --connect-timeout 30 --max-time 600 `
-            -X POST "https://gitee.com/api/v5/repos/$owner/$repo/releases/$relId/attach_files" `
-            -F "access_token=$($env:GITEE_TOKEN)" `
-            -F "file=@$zipPath"
-          if ($LASTEXITCODE -ne 0) {
-            throw "Failed to upload $zipPath to Gitee release $tag (curl exit code $LASTEXITCODE)"
-          }
+          Write-Host "Resolved Gitee release id=$relId for $tag (source & release notes synced; large standalone zip upload skipped in CI to avoid cross-region timeouts)."

@@ -1307,16 +1307,17 @@ public sealed partial class FloatingViewWindow : Window
 
     private void ScheduleForegroundWake()
     {
-        // Trigger a lightweight foreground change to the desktop shell window so Windows broadcasts
-        // EVENT_SYSTEM_FOREGROUND and Chromium's NativeWindowOcclusionTrackerWin immediately
-        // recalculates visibility on the current virtual desktop (same effect as clicking another window).
+        // After uncloaking a cross-desktop source window (which may toggle SW_HIDE -> SW_SHOWNOACTIVATE),
+        // restart WGC capture so frames resume cleanly, and trigger a lightweight foreground change to
+        // the desktop shell window so Chromium's NativeWindowOcclusionTrackerWin recalculates visibility.
         var timer = DispatcherQueue.CreateTimer();
-        timer.Interval = TimeSpan.FromMilliseconds(90);
+        timer.Interval = TimeSpan.FromMilliseconds(100);
         timer.IsRepeating = false;
         timer.Tick += (_, _) =>
         {
             if (!_isDisposed && _sourceKeepAlive.IsEnabled)
             {
+                _captureSource.Restart();
                 nint shellHwnd = NativeMethods.GetShellWindow();
                 if (shellHwnd != 0)
                 {

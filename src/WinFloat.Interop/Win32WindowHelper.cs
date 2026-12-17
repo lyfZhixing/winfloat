@@ -77,7 +77,7 @@ public static class Win32WindowHelper
         NativeMethods.SendMessage(hwnd, NativeMethods.WM_NCLBUTTONDOWN, NativeMethods.HTCAPTION, 0);
     }
 
-    /// <summary>Restores the source window if minimized and brings it to the foreground.</summary>
+    /// <summary>Restores the source window if minimized, switches virtual desktop if needed, and brings it to the foreground.</summary>
     public static bool ActivateSourceWindow(nint sourceHwnd)
     {
         if (!NativeMethods.IsWindow(sourceHwnd))
@@ -90,7 +90,23 @@ public static class Win32WindowHelper
             NativeMethods.ShowWindow(sourceHwnd, NativeMethods.SW_RESTORE);
         }
 
-        return NativeMethods.SetForegroundWindow(sourceHwnd);
+        // If the window is cloaked on another virtual desktop, SwitchToThisWindow switches to its desktop
+        // and brings it to the foreground. On the current desktop, prefer SetForegroundWindow first and
+        // only fall back to SwitchToThisWindow if foreground activation was blocked.
+        if (IsCloaked(sourceHwnd))
+        {
+            NativeMethods.SwitchToThisWindow(sourceHwnd, true);
+            return NativeMethods.SetForegroundWindow(sourceHwnd);
+        }
+
+        bool ok = NativeMethods.SetForegroundWindow(sourceHwnd);
+        if (!ok)
+        {
+            NativeMethods.SwitchToThisWindow(sourceHwnd, true);
+            ok = NativeMethods.SetForegroundWindow(sourceHwnd);
+        }
+
+        return ok;
     }
 
     /// <summary>Returns the DWM extended frame bounds in physical pixels, excluding invisible drop shadows.</summary>

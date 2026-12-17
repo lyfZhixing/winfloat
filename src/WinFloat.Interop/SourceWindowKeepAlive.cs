@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using WinFloat.Core.Services;
@@ -39,6 +40,7 @@ public sealed class SourceWindowKeepAlive : IDisposable
     private bool _isEnabled;
     private bool _isDisposed;
     private KeepAliveMode _activeMode = KeepAliveMode.EdgeAnchor;
+    private long _lastUncloakAttemptTicks;
 
     public SourceWindowKeepAlive(nint targetHwnd)
     {
@@ -282,18 +284,10 @@ public sealed class SourceWindowKeepAlive : IDisposable
                     }
                 }
 
-                if (wasCloakedOnEnable)
+                if (wasCloakedOnEnable || Win32WindowHelper.IsCloaked(_targetHwnd))
                 {
-                    TryMoveToCurrentVirtualDesktop(_targetHwnd, hostWindowHwnd);
-                    NativeMethods.ShowWindow(_targetHwnd, NativeMethods.SW_SHOWNOACTIVATE);
-                    NativeMethods.SetWindowPos(
-                        _targetHwnd,
-                        NativeMethods.HWND_TOPMOST,
-                        targetX,
-                        targetY,
-                        origWidth,
-                        origHeight,
-                        NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW | NativeMethods.SWP_FRAMECHANGED);
+                    ForceUncloakOntoCurrentDesktop(_targetHwnd, hostWindowHwnd, targetX, targetY, origWidth, origHeight);
+                    _lastUncloakAttemptTicks = Stopwatch.GetTimestamp();
                     needsForegroundWake = true;
                 }
             }
@@ -438,32 +432,66 @@ public sealed class SourceWindowKeepAlive : IDisposable
             return false;
         }
 
-        // If user switched virtual desktop and source window became cloaked, try bringing it to current desktop
-        // without calling SW_HIDE (SW_HIDE disrupts active WGC capture sessions).
+        // If user switched virtual desktop and source window became cloaked, force uncloak onto current desktop.
+        // Throttle retries to at most once every 2s so an unmovable window can never spin in a tight loop.
         if (Win32WindowHelper.IsCloaked(_targetHwnd))
         {
-            TryMoveToCurrentVirtualDesktop(_targetHwnd, hostWindowHwnd);
-
-            // Re-assert WS_EX_TOOLWINDOW + HWND_TOPMOST so Windows 11 keeps it un-cloaked on all desktops.
-            nint curEx = NativeMethods.GetWindowLongPtr(_targetHwnd, NativeMethods.GWL_EXSTYLE);
-            nint desiredEx = (curEx | NativeMethods.WS_EX_TOOLWINDOW) & ~NativeMethods.WS_EX_APPWINDOW;
-            if (desiredEx != curEx)
+            long now = Stopwatch.GetTimestamp();
+            if (_lastUncloakAttemptTicks > 0 &&
+                (now - _lastUncloakAttemptTicks) / (double)Stopwatch.Frequency < 2.0)
             {
-                NativeMethods.SetWindowLongPtr(_targetHwnd, NativeMethods.GWL_EXSTYLE, desiredEx);
+                return false;
             }
 
-            NativeMethods.SetWindowPos(
-                _targetHwnd,
-                NativeMethods.HWND_TOPMOST,
-                state.AnchorX,
-                state.AnchorY,
-                state.OrigWidth,
-                state.OrigHeight,
-                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
+            _lastUncloakAttemptTicks = now;
+            ForceUncloakOntoCurrentDesktop(_targetHwnd, hostWindowHwnd, state.AnchorX, state.AnchorY, state.OrigWidth, state.OrigHeight);
             return true;
         }
 
         return false;
+    }
+
+    private static void ForceUncloakOntoCurrentDesktop(nint targetHwnd, nint hostWindowHwnd, int x, int y, int width, int height)
+    {
+        TryMoveToCurrentVirtualDesktop(targetHwnd, hostWindowHwnd);
+
+        // Re-assert WS_EX_TOOLWINDOW + HWND_TOPMOST so Explorer keeps it un-cloaked on all virtual desktops.
+        nint curEx = NativeMethods.GetWindowLongPtr(targetHwnd, NativeMethods.GWL_EXSTYLE);
+        nint desiredEx = (curEx | NativeMethods.WS_EX_TOOLWINDOW) & ~NativeMethods.WS_EX_APPWINDOW;
+        if (desiredEx != curEx)
+        {
+            NativeMethods.SetWindowLongPtr(targetHwnd, NativeMethods.GWL_EXSTYLE, desiredEx);
+        }
+
+        // Cross-process IVirtualDesktopManager::MoveWindowToDesktop fails on Windows 11 (E_ACCESSDENIED),
+        // and ShowWindow(SW_SHOWNOACTIVATE) alone is a no-op on an already-WS_VISIBLE cloaked window.
+        // Toggling SW_HIDE -> SW_SHOWNOACTIVATE with WS_EX_TOOLWINDOW forces Explorer to drop the desktop
+        // cloak and immediately re-expose the window on the current virtual desktop.
+        if (Win32WindowHelper.IsCloaked(targetHwnd))
+        {
+            NativeMethods.ShowWindow(targetHwnd, NativeMethods.SW_HIDE);
+            NativeMethods.ShowWindow(targetHwnd, NativeMethods.SW_SHOWNOACTIVATE);
+            NativeMethods.SetWindowPos(
+                targetHwnd,
+                NativeMethods.HWND_TOPMOST,
+                x,
+                y,
+                width,
+                height,
+                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW | NativeMethods.SWP_FRAMECHANGED);
+            NativeMethods.InvalidateRect(targetHwnd, 0, false);
+        }
+        else
+        {
+            NativeMethods.SetWindowPos(
+                targetHwnd,
+                NativeMethods.HWND_TOPMOST,
+                x,
+                y,
+                width,
+                height,
+                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
+        }
     }
 
     /// <summary>Restores the source window back to its original position, taskbar tab, and Z-order.</summary>
