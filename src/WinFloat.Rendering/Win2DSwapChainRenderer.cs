@@ -26,6 +26,7 @@ public sealed class Win2DSwapChainRenderer : IDisposable
     private float _panelHeight;
     private float _dpi = DefaultDpi;
     private float _contentOpacity = 1.0f;
+    private int _pendingOpacityRepaint;
     private NormalizedRect _cropRect = NormalizedRect.Full;
     private int _loggedFirstRender;
     private bool _isDisposed;
@@ -76,21 +77,43 @@ public sealed class Win2DSwapChainRenderer : IDisposable
             float clamped = Math.Clamp(value, 0.2f, 1.0f);
             Volatile.Write(ref _contentOpacity, clamped);
 
-            // Re-present cached last frame immediately so adjusting opacity updates static/paused views in real time.
-            lock (_sync)
+            // Never block the UI thread on _sync / SwapChain.Present (which can deadlock with WGC's
+            // background RenderFrame thread during rapid Ctrl+Wheel scrolling). Coalesce and run on
+            // the thread pool with non-blocking TryEnter so static/paused views still update immediately.
+            if (Interlocked.Exchange(ref _pendingOpacityRepaint, 1) == 0)
             {
-                if (!_isDisposed && _swapChain is not null && _lastFrame is not null && _lastFrameSize.Width > 0 && _lastFrameSize.Height > 0)
+                ThreadPool.QueueUserWorkItem(_ => RepaintCachedFrameNonBlocking());
+            }
+        }
+    }
+
+    private void RepaintCachedFrameNonBlocking()
+    {
+        Interlocked.Exchange(ref _pendingOpacityRepaint, 0);
+
+        // If WGC's RenderFrame already holds _sync, the in-flight frame will pick up the new opacity.
+        if (!Monitor.TryEnter(_sync))
+        {
+            return;
+        }
+
+        try
+        {
+            if (!_isDisposed && _swapChain is not null && _lastFrame is not null && _lastFrameSize.Width > 0 && _lastFrameSize.Height > 0)
+            {
+                try
                 {
-                    try
-                    {
-                        DrawAndPresentLocked(_lastFrame, _lastFrameSize);
-                    }
-                    catch
-                    {
-                        // Ignore transient redraw error.
-                    }
+                    DrawAndPresentLocked(_lastFrame, _lastFrameSize);
+                }
+                catch
+                {
+                    // Ignore transient redraw error.
                 }
             }
+        }
+        finally
+        {
+            Monitor.Exit(_sync);
         }
     }
 

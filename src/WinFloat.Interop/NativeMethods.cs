@@ -10,6 +10,11 @@ public static partial class NativeMethods
     public const int GWL_EXSTYLE = -20;
 
     public const nint WS_MAXIMIZE = 0x01000000;
+    public const nint WS_CAPTION = 0x00C00000;
+    public const nint WS_SYSMENU = 0x00080000;
+    public const nint WS_THICKFRAME = 0x00040000;
+    public const nint WS_MINIMIZEBOX = 0x00020000;
+    public const nint WS_MAXIMIZEBOX = 0x00010000;
     public const nint WS_EX_TOOLWINDOW = 0x00000080;
     public const nint WS_EX_APPWINDOW = 0x00040000;
     public const nint WS_EX_TOPMOST = 0x00000008;
@@ -95,6 +100,8 @@ public static partial class NativeMethods
     public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
     public const int DWMWA_CLOAKED = 14;
     public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+    public const int DWMWA_BORDER_COLOR = 34;
+    public const int DWMWA_COLOR_NONE = unchecked((int)0xFFFFFFFE);
 
     public const int DWMWCP_DEFAULT = 0;
     public const int DWMWCP_DONOTROUND = 1;
@@ -235,6 +242,9 @@ public static partial class NativeMethods
 
     [LibraryImport("user32.dll")]
     public static partial nint GetForegroundWindow();
+
+    [LibraryImport("user32.dll")]
+    public static partial nint GetShellWindow();
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

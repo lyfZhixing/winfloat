@@ -61,6 +61,7 @@ public sealed partial class FloatingViewWindow : Window
     private bool _isImeComposing;
     private int _imeCompositionLength;
     private bool _suppressInputSinkTextChanged;
+    private bool _suppressOpacitySliderChanged;
     private nint _lastForwardedChildHwnd;
     private int _activeResizeEdge;
     private InputSystemCursorShape _currentCursorShape = InputSystemCursorShape.Arrow;
@@ -163,7 +164,7 @@ public sealed partial class FloatingViewWindow : Window
             {
                 if (_sourceKeepAlive.Maintain(_hwnd))
                 {
-                    ScheduleCaptureRestart();
+                    ScheduleForegroundWake();
                 }
             }
         };
@@ -338,12 +339,27 @@ public sealed partial class FloatingViewWindow : Window
 
     private void ConfigureWindowChromeAndStyles()
     {
+        Title = string.Empty;
+        ExtendsContentIntoTitleBar = true;
+
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
             presenter.SetBorderAndTitleBar(hasBorder: false, hasTitleBar: false);
             presenter.IsResizable = true;
             presenter.IsAlwaysOnTop = _options.IsAlwaysOnTop;
         }
+
+        // Strip Win32 caption/sysmenu/thickframe styles so Windows can never paint a fallback
+        // "WinUI Desktop" title bar or classic tool-window frame behind semi-transparent content.
+        nint style = NativeMethods.GetWindowLongPtr(_hwnd, NativeMethods.GWL_STYLE);
+        nint cleanStyle = style & ~(NativeMethods.WS_CAPTION | NativeMethods.WS_SYSMENU | NativeMethods.WS_THICKFRAME | NativeMethods.WS_MINIMIZEBOX | NativeMethods.WS_MAXIMIZEBOX);
+        if (cleanStyle != style)
+        {
+            NativeMethods.SetWindowLongPtr(_hwnd, NativeMethods.GWL_STYLE, cleanStyle);
+        }
+
+        int noBorderColor = NativeMethods.DWMWA_COLOR_NONE;
+        NativeMethods.DwmSetWindowAttribute(_hwnd, NativeMethods.DWMWA_BORDER_COLOR, ref noBorderColor, sizeof(int));
 
         // Scale logical min/max initial bounds by the window's DPI so floating views remain
         // appropriately sized and never crush the toolbar on 4K/5K (e.g. 5120x2160) high-DPI monitors.
@@ -673,7 +689,15 @@ public sealed partial class FloatingViewWindow : Window
         int percent = (int)Math.Round(clamped * 100.0);
         if (Math.Abs(OpacitySlider.Value - percent) >= 0.5)
         {
-            OpacitySlider.Value = percent;
+            _suppressOpacitySliderChanged = true;
+            try
+            {
+                OpacitySlider.Value = percent;
+            }
+            finally
+            {
+                _suppressOpacitySliderChanged = false;
+            }
         }
 
         OpacityLabel.Text = LocalizationService.Format("Float.Opacity.Label", percent);
@@ -1300,16 +1324,23 @@ public sealed partial class FloatingViewWindow : Window
         _toastHideTimer.Start();
     }
 
-    private void ScheduleCaptureRestart()
+    private void ScheduleForegroundWake()
     {
+        // Trigger a lightweight foreground change to the desktop shell window so Windows broadcasts
+        // EVENT_SYSTEM_FOREGROUND and Chromium's NativeWindowOcclusionTrackerWin immediately
+        // recalculates visibility on the current virtual desktop (same effect as clicking another window).
         var timer = DispatcherQueue.CreateTimer();
-        timer.Interval = TimeSpan.FromMilliseconds(120);
+        timer.Interval = TimeSpan.FromMilliseconds(90);
         timer.IsRepeating = false;
         timer.Tick += (_, _) =>
         {
-            if (!_isDisposed)
+            if (!_isDisposed && _sourceKeepAlive.IsEnabled)
             {
-                _captureSource.Restart();
+                nint shellHwnd = NativeMethods.GetShellWindow();
+                if (shellHwnd != 0)
+                {
+                    NativeMethods.SetForegroundWindow(shellHwnd);
+                }
             }
         };
         timer.Start();
@@ -1323,7 +1354,7 @@ public sealed partial class FloatingViewWindow : Window
             _framesAtKeepAliveEnable = _captureSource.TotalFramesArrived;
             _hasCheckedKeepAliveFallback = false;
 
-            bool ok = _sourceKeepAlive.Enable(_hwnd, out bool needsCaptureRestart);
+            bool ok = _sourceKeepAlive.Enable(_hwnd, out bool needsForegroundWake);
             if (!ok)
             {
                 _options.KeepSourceAlive = false;
@@ -1336,9 +1367,9 @@ public sealed partial class FloatingViewWindow : Window
                 return;
             }
 
-            if (needsCaptureRestart)
+            if (needsForegroundWake)
             {
-                ScheduleCaptureRestart();
+                ScheduleForegroundWake();
             }
 
             _keepAliveEnabledTicks = Stopwatch.GetTimestamp();
@@ -1450,7 +1481,7 @@ public sealed partial class FloatingViewWindow : Window
 
     private void OnOpacitySliderChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
-        if (_renderer is null)
+        if (_renderer is null || _suppressOpacitySliderChanged)
         {
             return;
         }

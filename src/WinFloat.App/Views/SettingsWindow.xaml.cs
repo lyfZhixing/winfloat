@@ -6,6 +6,7 @@ using Windows.Graphics;
 using WinFloat.Core.Models;
 using WinFloat.Core.Services;
 using WinFloat.Interop;
+using WinRT.Interop;
 
 namespace WinFloat.App.Views;
 
@@ -49,8 +50,11 @@ public sealed partial class SettingsWindow : Window
     private void ConfigureInitialSizeAndPosition()
     {
         var workArea = DisplayArea.Primary?.WorkArea ?? new RectInt32(0, 0, 1920, 1080);
-        int targetW = Math.Min(540, Math.Max(480, workArea.Width - 64));
-        int targetH = Math.Min(500, Math.Max(440, workArea.Height - 64));
+        double dpiScale = NativeMethods.GetDpiScaleForWindow(WindowNative.GetWindowHandle(this));
+        int desiredW = (int)Math.Round(560 * dpiScale);
+        int desiredH = (int)Math.Round(520 * dpiScale);
+        int targetW = Math.Min(desiredW, Math.Max(480, workArea.Width - 64));
+        int targetH = Math.Min(desiredH, Math.Max(440, workArea.Height - 64));
         AppWindow.Resize(new SizeInt32(targetW, targetH));
 
         int vx = NativeMethods.GetSystemMetrics(NativeMethods.SM_XVIRTUALSCREEN);
