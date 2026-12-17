@@ -340,22 +340,33 @@ public sealed partial class FloatingViewWindow : Window
     private void ConfigureWindowChromeAndStyles()
     {
         Title = string.Empty;
-        ExtendsContentIntoTitleBar = true;
 
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
+            presenter.IsMinimizable = false;
+            presenter.IsMaximizable = false;
+            presenter.IsResizable = false;
             presenter.SetBorderAndTitleBar(hasBorder: false, hasTitleBar: false);
-            presenter.IsResizable = true;
             presenter.IsAlwaysOnTop = _options.IsAlwaysOnTop;
         }
 
-        // Strip Win32 caption/sysmenu/thickframe styles so Windows can never paint a fallback
-        // "WinUI Desktop" title bar or classic tool-window frame behind semi-transparent content.
+        // Enforce a pure borderless popup style so DWM never paints a 1px top hairline
+        // or a non-client caption/border frame behind semi-transparent content.
         nint style = NativeMethods.GetWindowLongPtr(_hwnd, NativeMethods.GWL_STYLE);
-        nint cleanStyle = style & ~(NativeMethods.WS_CAPTION | NativeMethods.WS_SYSMENU | NativeMethods.WS_THICKFRAME | NativeMethods.WS_MINIMIZEBOX | NativeMethods.WS_MAXIMIZEBOX);
+        nint cleanStyle = (style & ~(NativeMethods.WS_CAPTION | NativeMethods.WS_SYSMENU | NativeMethods.WS_THICKFRAME | NativeMethods.WS_MINIMIZEBOX | NativeMethods.WS_MAXIMIZEBOX))
+            | unchecked((nint)NativeMethods.WS_POPUP);
         if (cleanStyle != style)
         {
             NativeMethods.SetWindowLongPtr(_hwnd, NativeMethods.GWL_STYLE, cleanStyle);
+            NativeMethods.SetWindowPos(
+                _hwnd,
+                0,
+                0,
+                0,
+                0,
+                0,
+                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER |
+                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
         }
 
         int noBorderColor = NativeMethods.DWMWA_COLOR_NONE;
@@ -399,36 +410,6 @@ public sealed partial class FloatingViewWindow : Window
             e.Handled = true;
             e.Result = 0;
             return;
-        }
-
-        if (e.Message.MessageId == NativeMethods.WM_NCHITTEST &&
-            NativeMethods.GetWindowRect(_hwnd, out var rect))
-        {
-            int x = unchecked((short)(e.Message.LParam & 0xFFFF));
-            int y = unchecked((short)((e.Message.LParam >> 16) & 0xFFFF));
-            int resizeGrip = GetScaledResizeGripPx();
-
-            bool left = x >= rect.Left && x < rect.Left + resizeGrip;
-            bool right = x <= rect.Right && x > rect.Right - resizeGrip;
-            bool top = y >= rect.Top && y < rect.Top + resizeGrip;
-            bool bottom = y <= rect.Bottom && y > rect.Bottom - resizeGrip;
-
-            nint hit = 0;
-            if (top && left) hit = NativeMethods.HTTOPLEFT;
-            else if (top && right) hit = NativeMethods.HTTOPRIGHT;
-            else if (bottom && left) hit = NativeMethods.HTBOTTOMLEFT;
-            else if (bottom && right) hit = NativeMethods.HTBOTTOMRIGHT;
-            else if (left) hit = NativeMethods.HTLEFT;
-            else if (right) hit = NativeMethods.HTRIGHT;
-            else if (top) hit = NativeMethods.HTTOP;
-            else if (bottom) hit = NativeMethods.HTBOTTOM;
-
-            if (hit != 0)
-            {
-                e.Handled = true;
-                e.Result = hit;
-                return;
-            }
         }
 
         if (e.Message.MessageId == NativeMethods.WM_SIZING)

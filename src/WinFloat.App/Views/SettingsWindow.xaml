@@ -18,8 +18,9 @@
             x:Name="CategoryTabs"
             Grid.Row="1"
             HorizontalAlignment="Left"
+            Loaded="OnCategoryTabsLoaded"
             SelectionChanged="OnCategoryTabSelectionChanged">
-            <SelectorBarItem x:Name="TabGeneral" Text="常规" Tag="general" IsSelected="True">
+            <SelectorBarItem x:Name="TabGeneral" Text="常规" Tag="general">
                 <SelectorBarItem.Icon>
                     <FontIcon Glyph="&#xE713;" />
                 </SelectorBarItem.Icon>

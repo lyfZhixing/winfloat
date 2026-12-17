@@ -24,6 +24,7 @@ public sealed partial class SettingsWindow : Window
     private bool _isUpdating;
     private bool _isInitializing;
     private string _previewLanguage;
+    private SelectorBarItem _selectedCategoryTab;
 
     public SettingsWindow(
         AppSettings current,
@@ -38,12 +39,14 @@ public sealed partial class SettingsWindow : Window
         _previewLanguage = LocalizationService.NormalizeLanguage(current.Language ?? LocalizationService.CurrentLanguage);
 
         InitializeComponent();
+        _selectedCategoryTab = TabGeneral;
         ConfigureInitialSizeAndPosition();
         Closed += OnWindowClosed;
 
         _isInitializing = true;
         LoadValues();
         ApplyLocalization(_previewLanguage);
+        SelectCategoryTab(TabGeneral);
         _isInitializing = false;
     }
 
@@ -103,16 +106,34 @@ public sealed partial class SettingsWindow : Window
 
     private void SelectCategoryTab(SelectorBarItem target)
     {
+        _selectedCategoryTab = target;
+        if (TabGeneral is not null) TabGeneral.IsSelected = ReferenceEquals(target, TabGeneral);
+        if (TabDefaults is not null) TabDefaults.IsSelected = ReferenceEquals(target, TabDefaults);
+        if (TabHotkeys is not null) TabHotkeys.IsSelected = ReferenceEquals(target, TabHotkeys);
+        if (TabUpdates is not null) TabUpdates.IsSelected = ReferenceEquals(target, TabUpdates);
+
         if (CategoryTabs is not null)
         {
             CategoryTabs.SelectedItem = target;
         }
+
         UpdateCategoryPanels(target.Tag?.ToString());
+    }
+
+    private void OnCategoryTabsLoaded(object sender, RoutedEventArgs e)
+    {
+        SelectCategoryTab(_selectedCategoryTab);
     }
 
     private void OnCategoryTabSelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
     {
-        UpdateCategoryPanels((sender.SelectedItem as SelectorBarItem)?.Tag?.ToString());
+        if (_isInitializing || sender.SelectedItem is not SelectorBarItem selected)
+        {
+            return;
+        }
+
+        _selectedCategoryTab = selected;
+        UpdateCategoryPanels(selected.Tag?.ToString());
     }
 
     private void UpdateCategoryPanels(string? tag)
