@@ -362,6 +362,58 @@ public static class Win32WindowHelper
         }
     }
 
+    /// <summary>Returns the physical monitor bounds and work area for the monitor nearest to the given window.</summary>
+    public static bool TryGetMonitorBounds(nint hwnd, out NativeMethods.RECT monitorRect, out NativeMethods.RECT workRect)
+    {
+        nint hMonitor = NativeMethods.MonitorFromWindow(hwnd, NativeMethods.MONITOR_DEFAULTTONEAREST);
+        return TryGetMonitorInfo(hMonitor, out monitorRect, out workRect);
+    }
+
+    /// <summary>Returns the physical monitor bounds and work area for the monitor nearest to the given screen point.</summary>
+    public static bool TryGetMonitorBoundsForPoint(NativeMethods.POINT pt, out NativeMethods.RECT monitorRect, out NativeMethods.RECT workRect)
+    {
+        nint hMonitor = NativeMethods.MonitorFromPoint(pt, NativeMethods.MONITOR_DEFAULTTONEAREST);
+        return TryGetMonitorInfo(hMonitor, out monitorRect, out workRect);
+    }
+
+    private static bool TryGetMonitorInfo(nint hMonitor, out NativeMethods.RECT monitorRect, out NativeMethods.RECT workRect)
+    {
+        if (hMonitor != 0)
+        {
+            var info = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>() };
+            if (NativeMethods.GetMonitorInfo(hMonitor, ref info))
+            {
+                monitorRect = info.rcMonitor;
+                workRect = info.rcWork;
+                return true;
+            }
+        }
+
+        int sw = Math.Max(1, NativeMethods.GetSystemMetrics(NativeMethods.SM_CXSCREEN));
+        int sh = Math.Max(1, NativeMethods.GetSystemMetrics(NativeMethods.SM_CYSCREEN));
+        monitorRect = new NativeMethods.RECT { Left = 0, Top = 0, Right = sw, Bottom = sh };
+        workRect = monitorRect;
+        return false;
+    }
+
+    /// <summary>Returns the bounding rectangle of the entire virtual screen across all monitors.</summary>
+    public static NativeMethods.RECT GetVirtualScreenBounds()
+    {
+        int x = NativeMethods.GetSystemMetrics(NativeMethods.SM_XVIRTUALSCREEN);
+        int y = NativeMethods.GetSystemMetrics(NativeMethods.SM_YVIRTUALSCREEN);
+        int w = NativeMethods.GetSystemMetrics(NativeMethods.SM_CXVIRTUALSCREEN);
+        int h = NativeMethods.GetSystemMetrics(NativeMethods.SM_CYVIRTUALSCREEN);
+        if (w <= 0 || h <= 0)
+        {
+            x = 0;
+            y = 0;
+            w = Math.Max(1, NativeMethods.GetSystemMetrics(NativeMethods.SM_CXSCREEN));
+            h = Math.Max(1, NativeMethods.GetSystemMetrics(NativeMethods.SM_CYSCREEN));
+        }
+
+        return new NativeMethods.RECT { Left = x, Top = y, Right = x + w, Bottom = y + h };
+    }
+
     /// <summary>Returns a normalized process name key (e.g. "chrome", "windowsterminal") for per-app settings.</summary>
     public static string? TryGetProcessKey(nint hwnd)
     {

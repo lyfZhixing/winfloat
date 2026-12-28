@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -24,6 +25,14 @@ namespace WinFloat.App.Views;
 /// </summary>
 public sealed partial class FloatingViewWindow : Window
 {
+    private enum CollapseMode
+    {
+        Expanded,
+        EdgeLeft,
+        EdgeRight,
+        FloatingBall
+    }
+
     private static readonly int[] FpsSteps = [1, 5, 15, 30, 60, 120, 0];
 
     private readonly nint _hwnd;
@@ -68,8 +77,13 @@ public sealed partial class FloatingViewWindow : Window
     private bool _isTemporarilyWoken;
     private NativeMethods.POINT _dragStartCursor;
     private NativeMethods.RECT _dragStartRect;
+    private CollapseMode _collapseMode = CollapseMode.Expanded;
+    private NativeMethods.RECT _savedExpandedRect;
+    private bool _morphedDuringDrag;
     private bool _isSuspendedByVisibility;
     private bool _isDisposed;
+
+    private bool IsCollapsed => _collapseMode != CollapseMode.Expanded;
 
     public FloatingViewWindow(
         SelectionResult selection,
@@ -219,8 +233,13 @@ public sealed partial class FloatingViewWindow : Window
     public void SetVisibleAndSuspended(bool visible)
     {
         _isSuspendedByVisibility = !visible;
-        _captureSource.IsPaused = _options.IsPaused || _isSuspendedByVisibility;
+        UpdateCapturePauseState();
         NativeMethods.ShowWindow(_hwnd, visible ? NativeMethods.SW_SHOW : NativeMethods.SW_HIDE);
+    }
+
+    private void UpdateCapturePauseState()
+    {
+        _captureSource.IsPaused = _options.IsPaused || _isSuspendedByVisibility || IsCollapsed;
     }
 
     /// <summary>Moves the floating view window to the specified physical top-left coordinate.</summary>
@@ -282,6 +301,7 @@ public sealed partial class FloatingViewWindow : Window
         JumpToSourceMenuItem.Text = LocalizationService.Get("Float.Menu.JumpToSource");
         KeepAliveMenuItem.Text = LocalizationService.Get("Float.Menu.KeepAlive");
         InteractMenuItem.Text = LocalizationService.Get("Float.Menu.Interact");
+        UpdateCollapseMenuAndTooltip();
         ResetSizeMenuItem.Text = LocalizationService.Get("Float.Menu.ResetSize");
         CornerRadiusSubItem.Text = LocalizationService.Get("Float.Menu.CornerRadius");
         CornerNoneMenuItem.Text = LocalizationService.Get("Float.Corner.None");
@@ -299,6 +319,7 @@ public sealed partial class FloatingViewWindow : Window
         ToolTipService.SetToolTip(AllDesktopsButton, LocalizationService.Get("Float.Tip.AllDesktops"));
         ToolTipService.SetToolTip(KeepAliveButton, LocalizationService.Get("Float.Tip.KeepAlive"));
         ToolTipService.SetToolTip(InteractButton, LocalizationService.Get("Float.Tip.Interact"));
+        ToolTipService.SetToolTip(CollapseButton, LocalizationService.Get("Float.Tip.Collapse"));
         ToolTipService.SetToolTip(CloseButton, LocalizationService.Get("Float.Tip.Close"));
         ToolTipService.SetToolTip(StatusBadgeCloseButton, LocalizationService.Get("Float.Tip.Close"));
 
@@ -331,7 +352,7 @@ public sealed partial class FloatingViewWindow : Window
             Win32WindowHelper.SetAlwaysOnTop(_hwnd, true);
         }
 
-        if (_isInteractiveMode && _openFlyoutCount == 0)
+        if (_isInteractiveMode && !IsCollapsed && _openFlyoutCount == 0)
         {
             InteractiveInputSink.Focus(FocusState.Programmatic);
         }
@@ -375,7 +396,7 @@ public sealed partial class FloatingViewWindow : Window
         // Scale logical min/max initial bounds by the window's DPI so floating views remain
         // appropriately sized and never crush the toolbar on 4K/5K (e.g. 5120x2160) high-DPI monitors.
         double dpiScale = NativeMethods.GetDpiScaleForWindow(_hwnd);
-        int minInitialWidth = (int)Math.Round(240 * dpiScale);
+        int minInitialWidth = (int)Math.Round(280 * dpiScale);
         int maxInitialWidth = (int)Math.Round(480 * dpiScale);
         int minInitialHeight = (int)Math.Round(90 * dpiScale);
         _aspectRatioSizer.MinWidth = (int)Math.Round(160 * dpiScale);
@@ -410,6 +431,20 @@ public sealed partial class FloatingViewWindow : Window
             e.Handled = true;
             e.Result = 0;
             return;
+        }
+
+        if (e.Message.MessageId == NativeMethods.WM_GETMINMAXINFO && e.Message.LParam != 0)
+        {
+            if (IsCollapsed)
+            {
+                var mmi = Marshal.PtrToStructure<NativeMethods.MINMAXINFO>(e.Message.LParam);
+                mmi.ptMinTrackSize.X = 8;
+                mmi.ptMinTrackSize.Y = 8;
+                Marshal.StructureToPtr(mmi, e.Message.LParam, fDeleteOld: false);
+                e.Handled = true;
+                e.Result = 0;
+                return;
+            }
         }
 
         if (e.Message.MessageId == NativeMethods.WM_SIZING)
@@ -458,6 +493,11 @@ public sealed partial class FloatingViewWindow : Window
 
     private void UpdateStatusBadge(SourceState state)
     {
+        if (IsCollapsed)
+        {
+            return;
+        }
+
         AccessDeniedOverlay.Visibility = Visibility.Collapsed;
         StatusBadgeCloseButton.Visibility = Visibility.Collapsed;
 
@@ -558,7 +598,7 @@ public sealed partial class FloatingViewWindow : Window
 
     private void UpdateTopEdgeHandleVisual()
     {
-        TopEdgeRevealHandle.Visibility = _isInteractiveMode && !_isToolbarVisible
+        TopEdgeRevealHandle.Visibility = _isInteractiveMode && !_isToolbarVisible && !IsCollapsed
             ? Visibility.Visible
             : Visibility.Collapsed;
     }
@@ -587,7 +627,7 @@ public sealed partial class FloatingViewWindow : Window
 
     private void OnHealthMonitorTick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
     {
-        if (_isDisposed || _isSuspendedByVisibility || _options.IsPaused || _captureSource.State != SourceState.Active)
+        if (_isDisposed || _isSuspendedByVisibility || IsCollapsed || _options.IsPaused || _captureSource.State != SourceState.Active)
         {
             _occludedSinceTicks = 0;
             SetOccludedFreezePromptVisible(false);
@@ -705,6 +745,12 @@ public sealed partial class FloatingViewWindow : Window
     private void OnRootPointerEntered(object sender, PointerRoutedEventArgs e)
     {
         _isPointerInside = true;
+        if (IsCollapsed)
+        {
+            UpdateCollapsedHoverVisual(isHovered: true);
+            return;
+        }
+
         if (_isInteractiveMode)
         {
             if (NativeMethods.GetCursorPos(out var curPt) && NativeMethods.GetWindowRect(_hwnd, out var curRect))
@@ -766,6 +812,12 @@ public sealed partial class FloatingViewWindow : Window
     private void OnRootPointerExited(object sender, PointerRoutedEventArgs e)
     {
         _isPointerInside = false;
+        if (IsCollapsed)
+        {
+            UpdateCollapsedHoverVisual(isHovered: false);
+            return;
+        }
+
         if (!_isPointerDown)
         {
             UpdateCursorShape(InputSystemCursorShape.Arrow);
@@ -818,6 +870,20 @@ public sealed partial class FloatingViewWindow : Window
             return;
         }
 
+        if (IsCollapsed)
+        {
+            _isPointerDown = true;
+            _isForwardingPointer = false;
+            _isDraggingWindow = false;
+            _morphedDuringDrag = false;
+            _activeResizeEdge = 0;
+            _dragStartCursor = cursorPt;
+            _dragStartRect = winRect;
+            RootGrid.CapturePointer(e.Pointer);
+            e.Handled = true;
+            return;
+        }
+
         int edge = HitTestResizeEdge(cursorPt, winRect);
 
         // In Interactive Mode, non-edge left clicks forward directly to the target window.
@@ -866,6 +932,12 @@ public sealed partial class FloatingViewWindow : Window
 
         if (!_isPointerDown)
         {
+            if (IsCollapsed)
+            {
+                UpdateCursorShape(InputSystemCursorShape.Hand);
+                return;
+            }
+
             if (NativeMethods.GetWindowRect(_hwnd, out var curRect))
             {
                 int hoverEdge = HitTestResizeEdge(currentPt, curRect);
@@ -887,6 +959,12 @@ public sealed partial class FloatingViewWindow : Window
 
         int dx = currentPt.X - _dragStartCursor.X;
         int dy = currentPt.Y - _dragStartCursor.Y;
+
+        if (IsCollapsed)
+        {
+            HandleCollapsedDragMove(currentPt, dx, dy);
+            return;
+        }
 
         if (_activeResizeEdge != 0)
         {
@@ -924,6 +1002,14 @@ public sealed partial class FloatingViewWindow : Window
             }
 
             var adjusted = _aspectRatioSizer.ComputeAdjustedRect(_activeResizeEdge, proposed);
+            if (Win32WindowHelper.TryGetMonitorBoundsForPoint(currentPt, out var resizeMonitor, out _) &&
+                adjusted.Top < resizeMonitor.Top)
+            {
+                int shift = resizeMonitor.Top - adjusted.Top;
+                adjusted.Top += shift;
+                adjusted.Bottom += shift;
+            }
+
             AppWindow.MoveAndResize(new RectInt32(
                 adjusted.Left,
                 adjusted.Top,
@@ -939,11 +1025,18 @@ public sealed partial class FloatingViewWindow : Window
 
         if (_isDraggingWindow)
         {
+            var (clampedX, clampedY) = ClampExpandedWindowPosition(
+                _dragStartRect.Left + dx,
+                _dragStartRect.Top + dy,
+                _dragStartRect.Width,
+                _dragStartRect.Height,
+                currentPt);
+
             NativeMethods.SetWindowPos(
                 _hwnd,
                 0,
-                _dragStartRect.Left + dx,
-                _dragStartRect.Top + dy,
+                clampedX,
+                clampedY,
                 0,
                 0,
                 NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
@@ -965,7 +1058,13 @@ public sealed partial class FloatingViewWindow : Window
 
         if (_isPointerDown)
         {
+            bool shouldExpand = IsCollapsed && !_isDraggingWindow;
             EndWindowDrag(e.Pointer);
+            if (shouldExpand)
+            {
+                ExpandFromCollapsed();
+                e.Handled = true;
+            }
         }
     }
 
@@ -974,6 +1073,7 @@ public sealed partial class FloatingViewWindow : Window
         _isPointerDown = false;
         _isForwardingPointer = false;
         _isDraggingWindow = false;
+        _morphedDuringDrag = false;
         _activeResizeEdge = 0;
     }
 
@@ -982,11 +1082,327 @@ public sealed partial class FloatingViewWindow : Window
         _isPointerDown = false;
         _isForwardingPointer = false;
         _isDraggingWindow = false;
+        _morphedDuringDrag = false;
         _activeResizeEdge = 0;
         RootGrid.ReleasePointerCapture(pointer);
+        if (_isInteractiveMode && !IsCollapsed)
+        {
+            InteractiveInputSink.Focus(FocusState.Programmatic);
+        }
+    }
+
+    /// <summary>
+    /// Clamps an expanded floating window's drag position so its top toolbar never clips above
+    /// the current monitor's top edge, while allowing free cross-monitor horizontal movement.
+    /// </summary>
+    private (int X, int Y) ClampExpandedWindowPosition(int x, int y, int width, int height, NativeMethods.POINT cursorPt)
+    {
+        double dpiScale = NativeMethods.GetDpiScaleForPoint(cursorPt);
+        Win32WindowHelper.TryGetMonitorBoundsForPoint(cursorPt, out var monitorRect, out _);
+        var virtualRect = Win32WindowHelper.GetVirtualScreenBounds();
+
+        int minVisibleHeight = Math.Min(Math.Max(1, height), Math.Max(36, (int)Math.Round(40 * dpiScale)));
+        int minVisibleWidth = Math.Min(Math.Max(1, width), Math.Max(48, (int)Math.Round(64 * dpiScale)));
+
+        int minY = monitorRect.Top;
+        int maxY = Math.Max(minY, monitorRect.Bottom - minVisibleHeight);
+        int clampedY = Math.Clamp(y, minY, maxY);
+
+        int minX = virtualRect.Left - width + minVisibleWidth;
+        int maxX = Math.Max(minX, virtualRect.Right - minVisibleWidth);
+        int clampedX = Math.Clamp(x, minX, maxX);
+
+        return (clampedX, clampedY);
+    }
+
+    private void OnCollapseClick(object sender, RoutedEventArgs e)
+    {
+        if (IsCollapsed)
+        {
+            ExpandFromCollapsed();
+        }
+        else
+        {
+            CollapseToNearestEdge();
+        }
+    }
+
+    private void OnCollapseMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (IsCollapsed)
+        {
+            ExpandFromCollapsed();
+        }
+        else
+        {
+            CollapseToNearestEdge();
+        }
+    }
+
+    private void UpdateCollapseMenuAndTooltip()
+    {
+        if (IsCollapsed)
+        {
+            CollapseMenuItem.Text = LocalizationService.Get("Float.Menu.Expand");
+            CollapseMenuIcon.Glyph = "\uE740";
+        }
+        else
+        {
+            CollapseMenuItem.Text = LocalizationService.Get("Float.Menu.Collapse");
+            CollapseMenuIcon.Glyph = "\uE921";
+        }
+
+        string title = string.IsNullOrWhiteSpace(_selection.SourceTitle) ? "WinFloat" : _selection.SourceTitle;
+        ToolTipService.SetToolTip(
+            EdgeStripVisual,
+            $"{title}\n{LocalizationService.Get("Float.Tip.EdgeStrip")}");
+        ToolTipService.SetToolTip(
+            FloatingBallVisual,
+            $"{title}\n{LocalizationService.Get("Float.Tip.FloatingBall")}");
+    }
+
+    private void CollapseToNearestEdge()
+    {
+        if (IsCollapsed || _isDisposed)
+        {
+            return;
+        }
+
+        if (!NativeMethods.GetWindowRect(_hwnd, out var currentRect) ||
+            currentRect.Width <= 0 || currentRect.Height <= 0)
+        {
+            return;
+        }
+
+        _savedExpandedRect = currentRect;
+        Win32WindowHelper.TryGetMonitorBounds(_hwnd, out var monitorRect, out _);
+
+        int centerX = currentRect.Left + currentRect.Width / 2;
+        int centerY = currentRect.Top + currentRect.Height / 2;
+        CollapseMode targetMode = (centerX - monitorRect.Left) <= (monitorRect.Right - centerX)
+            ? CollapseMode.EdgeLeft
+            : CollapseMode.EdgeRight;
+
+        _hoverShowTimer.Stop();
+        _hoverHideTimer.Stop();
+        SetToolbarVisible(false);
+        SetOccludedFreezePromptVisible(false);
+        StatusBadge.Visibility = Visibility.Collapsed;
+        KeepAliveHintPill.Visibility = Visibility.Collapsed;
+        AccessDeniedOverlay.Visibility = Visibility.Collapsed;
+        TopEdgeRevealHandle.Visibility = Visibility.Collapsed;
+        OpacityToast.Opacity = 0.0;
+        VideoPanel.Visibility = Visibility.Collapsed;
+        CollapsedOverlay.Visibility = Visibility.Visible;
+
+        _collapseMode = targetMode;
+        UpdateCapturePauseState();
+        Win32WindowHelper.SetCornerPreference(_hwnd, 0);
+        ApplyCollapsedModeGeometry(targetMode, monitorRect, centerX, centerY);
+        UpdateCollapseMenuAndTooltip();
+        UpdateCollapsedHoverVisual(isHovered: false);
+
+        if (_options.IsAlwaysOnTop)
+        {
+            Win32WindowHelper.SetAlwaysOnTop(_hwnd, true);
+        }
+    }
+
+    private void ExpandFromCollapsed()
+    {
+        if (!IsCollapsed || _isDisposed)
+        {
+            return;
+        }
+
+        _collapseMode = CollapseMode.Expanded;
+        CollapsedOverlay.Visibility = Visibility.Collapsed;
+        EdgeStripVisual.Visibility = Visibility.Collapsed;
+        FloatingBallVisual.Visibility = Visibility.Collapsed;
+        VideoPanel.Visibility = Visibility.Visible;
+
+        int w = Math.Max(160, _savedExpandedRect.Width);
+        int h = Math.Max(90, _savedExpandedRect.Height);
+        var anchorPt = new NativeMethods.POINT
+        {
+            X = _savedExpandedRect.Left + w / 2,
+            Y = _savedExpandedRect.Top + h / 2
+        };
+        var (clampedX, clampedY) = ClampExpandedWindowPosition(_savedExpandedRect.Left, _savedExpandedRect.Top, w, h, anchorPt);
+
+        AppWindow.MoveAndResize(new RectInt32(clampedX, clampedY, w, h));
+        Win32WindowHelper.SetCornerPreference(_hwnd, _options.CornerRadius);
+        UpdateCapturePauseState();
+        UpdateCollapseMenuAndTooltip();
+        UpdateStatusBadge(_captureSource.State);
+        UpdateTopEdgeHandleVisual();
+        UpdateCursorShape(InputSystemCursorShape.Arrow);
+
+        if (_options.IsAlwaysOnTop)
+        {
+            Win32WindowHelper.SetAlwaysOnTop(_hwnd, true);
+        }
+
         if (_isInteractiveMode)
         {
             InteractiveInputSink.Focus(FocusState.Programmatic);
+        }
+    }
+
+    private void ApplyCollapsedModeGeometry(CollapseMode mode, NativeMethods.RECT monitorRect, int anchorX, int anchorY)
+    {
+        double dpiScale = NativeMethods.GetDpiScaleForPoint(new NativeMethods.POINT { X = anchorX, Y = anchorY });
+        _collapseMode = mode;
+
+        if (mode == CollapseMode.EdgeLeft || mode == CollapseMode.EdgeRight)
+        {
+            int stripW = Math.Max(14, (int)Math.Round(16 * dpiScale));
+            int stripH = Math.Max(64, (int)Math.Round(84 * dpiScale));
+            int edgeMargin = Math.Max(8, (int)Math.Round(12 * dpiScale));
+
+            int x = mode == CollapseMode.EdgeLeft ? monitorRect.Left : monitorRect.Right - stripW;
+            int minY = monitorRect.Top + edgeMargin;
+            int maxY = Math.Max(minY, monitorRect.Bottom - stripH - edgeMargin);
+            int y = Math.Clamp(anchorY - stripH / 2, minY, maxY);
+
+            EdgeStripVisual.HorizontalAlignment = mode == CollapseMode.EdgeLeft
+                ? HorizontalAlignment.Left
+                : HorizontalAlignment.Right;
+            EdgeStripVisual.CornerRadius = mode == CollapseMode.EdgeLeft
+                ? new CornerRadius(0, 5, 5, 0)
+                : new CornerRadius(5, 0, 0, 5);
+            EdgeStripVisual.Visibility = Visibility.Visible;
+            FloatingBallVisual.Visibility = Visibility.Collapsed;
+
+            NativeMethods.SetWindowPos(
+                _hwnd,
+                0,
+                x,
+                y,
+                stripW,
+                stripH,
+                NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+        }
+        else if (mode == CollapseMode.FloatingBall)
+        {
+            int ballSize = Math.Max(40, (int)Math.Round(44 * dpiScale));
+            var virtualRect = Win32WindowHelper.GetVirtualScreenBounds();
+
+            int x = Math.Clamp(anchorX - ballSize / 2, virtualRect.Left, Math.Max(virtualRect.Left, virtualRect.Right - ballSize));
+            int y = Math.Clamp(anchorY - ballSize / 2, monitorRect.Top, Math.Max(monitorRect.Top, monitorRect.Bottom - ballSize));
+
+            EdgeStripVisual.Visibility = Visibility.Collapsed;
+            FloatingBallVisual.Visibility = Visibility.Visible;
+
+            NativeMethods.SetWindowPos(
+                _hwnd,
+                0,
+                x,
+                y,
+                ballSize,
+                ballSize,
+                NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+        }
+    }
+
+    private void HandleCollapsedDragMove(NativeMethods.POINT currentPt, int dx, int dy)
+    {
+        if (!_isDraggingWindow && (Math.Abs(dx) >= 5 || Math.Abs(dy) >= 5))
+        {
+            _isDraggingWindow = true;
+        }
+
+        if (!_isDraggingWindow)
+        {
+            return;
+        }
+
+        double dpiScale = NativeMethods.GetDpiScaleForPoint(currentPt);
+        Win32WindowHelper.TryGetMonitorBoundsForPoint(currentPt, out var monitorRect, out _);
+
+        int detachThreshold = Math.Max(28, (int)Math.Round(36 * dpiScale));
+        int snapThreshold = Math.Max(14, (int)Math.Round(18 * dpiScale));
+
+        if (_collapseMode == CollapseMode.EdgeLeft || _collapseMode == CollapseMode.EdgeRight)
+        {
+            int distFromEdge = _collapseMode == CollapseMode.EdgeLeft
+                ? currentPt.X - monitorRect.Left
+                : monitorRect.Right - currentPt.X;
+
+            if (distFromEdge > detachThreshold)
+            {
+                // Pulled away from edge -> seamlessly morph into draggable floating ball centered under cursor.
+                _morphedDuringDrag = true;
+                ApplyCollapsedModeGeometry(CollapseMode.FloatingBall, monitorRect, currentPt.X, currentPt.Y);
+                UpdateCollapsedHoverVisual(isHovered: true);
+                return;
+            }
+
+            // Slide smoothly along the docked edge.
+            int stripH = Math.Max(64, (int)Math.Round(84 * dpiScale));
+            int stripW = Math.Max(14, (int)Math.Round(16 * dpiScale));
+            int edgeMargin = Math.Max(8, (int)Math.Round(12 * dpiScale));
+            int x = _collapseMode == CollapseMode.EdgeLeft ? monitorRect.Left : monitorRect.Right - stripW;
+            int minY = monitorRect.Top + edgeMargin;
+            int maxY = Math.Max(minY, monitorRect.Bottom - stripH - edgeMargin);
+            int targetY = _morphedDuringDrag ? currentPt.Y - stripH / 2 : _dragStartRect.Top + dy;
+            int clampedY = Math.Clamp(targetY, minY, maxY);
+
+            NativeMethods.SetWindowPos(
+                _hwnd,
+                0,
+                x,
+                clampedY,
+                0,
+                0,
+                NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+            return;
+        }
+
+        // Currently FloatingBall: snap to left/right edge when dragged close to monitor border.
+        if (currentPt.X - monitorRect.Left <= snapThreshold)
+        {
+            _morphedDuringDrag = true;
+            ApplyCollapsedModeGeometry(CollapseMode.EdgeLeft, monitorRect, currentPt.X, currentPt.Y);
+            UpdateCollapsedHoverVisual(isHovered: true);
+            return;
+        }
+
+        if (monitorRect.Right - currentPt.X <= snapThreshold)
+        {
+            _morphedDuringDrag = true;
+            ApplyCollapsedModeGeometry(CollapseMode.EdgeRight, monitorRect, currentPt.X, currentPt.Y);
+            UpdateCollapsedHoverVisual(isHovered: true);
+            return;
+        }
+
+        int ballSize = Math.Max(40, (int)Math.Round(44 * dpiScale));
+        var virtualRect = Win32WindowHelper.GetVirtualScreenBounds();
+        int rawX = _morphedDuringDrag ? currentPt.X - ballSize / 2 : _dragStartRect.Left + dx;
+        int rawY = _morphedDuringDrag ? currentPt.Y - ballSize / 2 : _dragStartRect.Top + dy;
+        int clampedBallX = Math.Clamp(rawX, virtualRect.Left, Math.Max(virtualRect.Left, virtualRect.Right - ballSize));
+        int clampedBallY = Math.Clamp(rawY, monitorRect.Top, Math.Max(monitorRect.Top, monitorRect.Bottom - ballSize));
+
+        NativeMethods.SetWindowPos(
+            _hwnd,
+            0,
+            clampedBallX,
+            clampedBallY,
+            0,
+            0,
+            NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+    }
+
+    private void UpdateCollapsedHoverVisual(bool isHovered)
+    {
+        if (_collapseMode == CollapseMode.EdgeLeft || _collapseMode == CollapseMode.EdgeRight)
+        {
+            EdgeStripVisual.Opacity = isHovered ? 1.0 : 0.72;
+            EdgeStripVisual.Width = isHovered ? 12 : 8;
+        }
+        else if (_collapseMode == CollapseMode.FloatingBall)
+        {
+            FloatingBallVisual.Opacity = isHovered ? 1.0 : 0.84;
         }
     }
 
@@ -1011,6 +1427,11 @@ public sealed partial class FloatingViewWindow : Window
 
     private int HitTestResizeEdge(NativeMethods.POINT pt, NativeMethods.RECT rect)
     {
+        if (IsCollapsed)
+        {
+            return 0;
+        }
+
         int grip = GetScaledResizeGripPx();
         bool left = pt.X >= rect.Left && pt.X < rect.Left + grip;
         bool right = pt.X <= rect.Right && pt.X > rect.Right - grip;
@@ -1050,8 +1471,8 @@ public sealed partial class FloatingViewWindow : Window
 
     private void OnRootDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
-        // In Interactive Mode, double-clicking the video area belongs to the target app (not wake/re-stash).
-        if (_isInteractiveMode)
+        // In Interactive Mode or Collapsed Mode, ignore root double-tap.
+        if (_isInteractiveMode || IsCollapsed)
         {
             return;
         }
@@ -1062,6 +1483,11 @@ public sealed partial class FloatingViewWindow : Window
 
     private void OnRootPointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
+        if (IsCollapsed)
+        {
+            return;
+        }
+
         int delta = e.GetCurrentPoint(RootGrid).Properties.MouseWheelDelta;
         var ctrlState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
         if (ctrlState.HasFlag(CoreVirtualKeyStates.Down))
@@ -1283,13 +1709,16 @@ public sealed partial class FloatingViewWindow : Window
     {
         _openFlyoutCount++;
         _hoverHideTimer.Stop();
-        SetToolbarVisible(true);
+        if (!IsCollapsed)
+        {
+            SetToolbarVisible(true);
+        }
     }
 
     private void OnFlyoutClosed(object? sender, object e)
     {
         _openFlyoutCount = Math.Max(0, _openFlyoutCount - 1);
-        if (!_isPointerInside && _openFlyoutCount == 0)
+        if (!IsCollapsed && !_isPointerInside && _openFlyoutCount == 0)
         {
             _hoverHideTimer.Stop();
             _hoverHideTimer.Start();
@@ -1412,7 +1841,7 @@ public sealed partial class FloatingViewWindow : Window
     private void OnPauseClick(object sender, RoutedEventArgs e)
     {
         _options.IsPaused = PauseButton.IsChecked == true;
-        _captureSource.IsPaused = _options.IsPaused || _isSuspendedByVisibility;
+        UpdateCapturePauseState();
         UpdatePauseVisual();
         UpdateStatusBadge(_captureSource.State);
     }
@@ -1513,6 +1942,11 @@ public sealed partial class FloatingViewWindow : Window
 
     private void OnResetSizeClick(object sender, RoutedEventArgs e)
     {
+        if (IsCollapsed)
+        {
+            ExpandFromCollapsed();
+        }
+
         int w = Math.Max(160, _selection.InitialPhysicalWidth);
         int h = Math.Max(90, _selection.InitialPhysicalHeight);
         AppWindow.Resize(new SizeInt32(w, h));

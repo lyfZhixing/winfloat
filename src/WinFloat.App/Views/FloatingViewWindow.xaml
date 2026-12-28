@@ -25,6 +25,11 @@
                 </MenuFlyoutItem>
                 <ToggleMenuFlyoutItem x:Name="KeepAliveMenuItem" Text="后台保活（收纳源窗口）" Click="OnKeepAliveMenuClick" />
                 <ToggleMenuFlyoutItem x:Name="InteractMenuItem" Text="交互模式（转发键鼠输入）" Click="OnInteractMenuClick" />
+                <MenuFlyoutItem x:Name="CollapseMenuItem" Text="收起为贴边条 / 悬浮球" Click="OnCollapseMenuClick">
+                    <MenuFlyoutItem.Icon>
+                        <FontIcon x:Name="CollapseMenuIcon" Glyph="&#xE921;" />
+                    </MenuFlyoutItem.Icon>
+                </MenuFlyoutItem>
                 <MenuFlyoutItem x:Name="ResetSizeMenuItem" Text="重置为 1:1 尺寸" Click="OnResetSizeClick">
                     <MenuFlyoutItem.Icon>
                         <FontIcon Glyph="&#xE740;" />
@@ -265,7 +270,18 @@
                         <FontIcon Glyph="&#xE962;" FontSize="11" />
                     </ToggleButton>
 
-                    <!-- 8. Close -->
+                    <!-- 8. Collapse to edge strip / floating ball -->
+                    <Button
+                        x:Name="CollapseButton"
+                        Width="26"
+                        Height="26"
+                        Padding="0"
+                        Click="OnCollapseClick"
+                        ToolTipService.ToolTip="收起悬浮窗（贴边细条 / 拖出变悬浮球）">
+                        <FontIcon Glyph="&#xE921;" FontSize="11" />
+                    </Button>
+
+                    <!-- 9. Close -->
                     <Button
                         x:Name="CloseButton"
                         Width="26"
@@ -386,5 +402,62 @@
                 TextAlignment="Center"
                 Text="目标窗口以管理员权限运行，请以管理员身份重启 WinFloat 以捕获" />
         </Border>
+
+        <!-- Collapsed overlay: Edge-docked slim strip OR draggable floating ball -->
+        <Grid
+            x:Name="CollapsedOverlay"
+            Background="#01000000"
+            Visibility="Collapsed">
+
+            <!-- Edge-docked slim translucent strip -->
+            <Border
+                x:Name="EdgeStripVisual"
+                Width="8"
+                Height="72"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Center"
+                CornerRadius="4"
+                Background="{ThemeResource AcrylicBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
+                BorderThickness="1"
+                Opacity="0.78"
+                Visibility="Collapsed">
+                <Border.OpacityTransition>
+                    <ScalarTransition Duration="0:0:0.12" />
+                </Border.OpacityTransition>
+                <Border
+                    Width="2"
+                    Height="28"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    CornerRadius="1"
+                    Background="{ThemeResource TextFillColorPrimaryBrush}"
+                    Opacity="0.7" />
+            </Border>
+
+            <!-- Draggable mini floating ball -->
+            <Border
+                x:Name="FloatingBallVisual"
+                Width="40"
+                Height="40"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                CornerRadius="20"
+                Background="{ThemeResource AcrylicBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
+                BorderThickness="1.5"
+                Opacity="0.86"
+                Visibility="Collapsed">
+                <Border.OpacityTransition>
+                    <ScalarTransition Duration="0:0:0.12" />
+                </Border.OpacityTransition>
+                <FontIcon
+                    Glyph="&#xE740;"
+                    FontSize="15"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+            </Border>
+        </Grid>
     </local:CursorGrid>
 </Window>
