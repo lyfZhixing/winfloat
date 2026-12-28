@@ -26,4 +26,5 @@ public sealed class HotkeySettings
 {
     public string StartSelection { get; set; } = "Ctrl+Shift+F";
     public string ToggleAllVisibility { get; set; } = "Ctrl+Shift+H";
+    public string ToggleAllCollapse { get; set; } = "Ctrl+Shift+M";
 }

@@ -174,6 +174,9 @@ public sealed partial class SettingsWindow : Window
 
         SelectionHotkeyBox.Text = _current.Hotkeys.StartSelection;
         ToggleHotkeyBox.Text = _current.Hotkeys.ToggleAllVisibility;
+        CollapseHotkeyBox.Text = string.IsNullOrWhiteSpace(_current.Hotkeys.ToggleAllCollapse)
+            ? "Ctrl+Shift+M"
+            : _current.Hotkeys.ToggleAllCollapse;
     }
 
     private void ApplyLocalization(string lang)
@@ -224,6 +227,8 @@ public sealed partial class SettingsWindow : Window
         SelectionHotkeyBox.PlaceholderText = G("Settings.Hotkey.SelectionPlaceholder");
         ToggleHotkeyBox.Header = G("Settings.Hotkey.Toggle");
         ToggleHotkeyBox.PlaceholderText = G("Settings.Hotkey.TogglePlaceholder");
+        CollapseHotkeyBox.Header = G("Settings.Hotkey.Collapse");
+        CollapseHotkeyBox.PlaceholderText = G("Settings.Hotkey.CollapsePlaceholder");
 
         CurrentVersionText.Text = string.Format(G("Settings.CurrentVersion"), GitHubUpdateService.GetCurrentVersion());
         UpdateSourceLabel.Text = G("Settings.UpdateSource");
@@ -315,9 +320,11 @@ public sealed partial class SettingsWindow : Window
     {
         string selHotkey = SelectionHotkeyBox.Text.Trim();
         string togHotkey = ToggleHotkeyBox.Text.Trim();
+        string colHotkey = CollapseHotkeyBox.Text.Trim();
 
         if (!GlobalHotkeyService.TryParseHotkey(selHotkey, out _, out _) ||
-            !GlobalHotkeyService.TryParseHotkey(togHotkey, out _, out _))
+            !GlobalHotkeyService.TryParseHotkey(togHotkey, out _, out _) ||
+            !GlobalHotkeyService.TryParseHotkey(colHotkey, out _, out _))
         {
             SelectCategoryTab(TabHotkeys);
             SettingsErrorText.Text = LocalizationService.Get("Settings.Error.InvalidHotkey", _previewLanguage);
@@ -362,7 +369,8 @@ public sealed partial class SettingsWindow : Window
             Hotkeys = new HotkeySettings
             {
                 StartSelection = selHotkey,
-                ToggleAllVisibility = togHotkey
+                ToggleAllVisibility = togHotkey,
+                ToggleAllCollapse = colHotkey
             },
             PerAppKeepAlive = new Dictionary<string, bool>(_current.PerAppKeepAlive, StringComparer.OrdinalIgnoreCase),
             SettingsWindowX = AppWindow.Position.X,

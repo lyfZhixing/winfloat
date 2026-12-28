@@ -140,6 +140,7 @@
                 <StackPanel x:Name="HotkeysPanel" Spacing="14" Visibility="Collapsed">
                     <TextBox x:Name="SelectionHotkeyBox" Header="呼出选区遮罩（选窗 / 拉框）" PlaceholderText="例如 Ctrl+Shift+F" />
                     <TextBox x:Name="ToggleHotkeyBox" Header="一键隐藏 / 显示全部悬浮窗" PlaceholderText="例如 Ctrl+Shift+H" />
+                    <TextBox x:Name="CollapseHotkeyBox" Header="一键收纳 / 展开全部悬浮窗（贴边）" PlaceholderText="例如 Ctrl+Shift+M" />
                 </StackPanel>
 
                 <!-- 4. Updates -->

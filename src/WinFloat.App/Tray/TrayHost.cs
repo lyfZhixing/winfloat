@@ -31,6 +31,7 @@ public sealed class TrayHost : IDisposable
     private System.Drawing.Icon? _trayIcon;
     private MenuFlyoutItem? _newSelectionItem;
     private MenuFlyoutItem? _toggleVisibilityItem;
+    private MenuFlyoutItem? _toggleCollapseItem;
     private MenuFlyoutSubItem? _activeViewsSubMenu;
     private MenuFlyoutItem? _settingsItem;
     private MenuFlyoutItem? _checkUpdateItem;
@@ -65,6 +66,8 @@ public sealed class TrayHost : IDisposable
 
         _toggleVisibilityItem = new MenuFlyoutItem { Command = CreateCommand(ToggleAllVisibility) };
 
+        _toggleCollapseItem = new MenuFlyoutItem { Command = CreateCommand(ToggleAllCollapse) };
+
         _activeViewsSubMenu = new MenuFlyoutSubItem();
 
         _settingsItem = new MenuFlyoutItem { Command = CreateCommand(OpenSettings) };
@@ -84,6 +87,7 @@ public sealed class TrayHost : IDisposable
         menu.Opening += (_, _) => UpdateMenuState();
         menu.Items.Add(_newSelectionItem);
         menu.Items.Add(_toggleVisibilityItem);
+        menu.Items.Add(_toggleCollapseItem);
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(_activeViewsSubMenu);
         menu.Items.Add(new MenuFlyoutSeparator());
@@ -258,9 +262,11 @@ public sealed class TrayHost : IDisposable
         _hotkeyService = new GlobalHotkeyService();
 
         var hotkeys = _sessionManager.Settings.Hotkeys;
+        string collapseHotkey = string.IsNullOrWhiteSpace(hotkeys.ToggleAllCollapse) ? "Ctrl+Shift+M" : hotkeys.ToggleAllCollapse;
         bool r1 = _hotkeyService.Register(hotkeys.StartSelection, () => _dispatcherQueue.TryEnqueue(StartSelection));
         bool r2 = _hotkeyService.Register(hotkeys.ToggleAllVisibility, () => _dispatcherQueue.TryEnqueue(ToggleAllVisibility));
-        AppLog.Info($"Hotkeys registered: {hotkeys.StartSelection}={r1}, {hotkeys.ToggleAllVisibility}={r2}");
+        bool r3 = _hotkeyService.Register(collapseHotkey, () => _dispatcherQueue.TryEnqueue(ToggleAllCollapse));
+        AppLog.Info($"Hotkeys registered: {hotkeys.StartSelection}={r1}, {hotkeys.ToggleAllVisibility}={r2}, {collapseHotkey}={r3}");
     }
 
     private async void StartSelection()
@@ -395,9 +401,81 @@ public sealed class TrayHost : IDisposable
         UpdateMenuState();
     }
 
+    private void ToggleAllCollapse()
+    {
+        if (_windows.Count == 0)
+        {
+            return;
+        }
+
+        // If all views are currently hidden by boss key, unhide them first so edge strips are visible.
+        if (_sessionManager.AllHidden)
+        {
+            _sessionManager.AllHidden = false;
+            foreach (var session in _sessionManager.Sessions)
+            {
+                session.IsVisible = true;
+                if (_windows.TryGetValue(session.Id, out var w))
+                {
+                    w.SetVisibleAndSuspended(true);
+                }
+            }
+        }
+
+        bool anyExpanded = _windows.Values.Any(w => !w.IsCollapsed);
+        if (anyExpanded)
+        {
+            // Collapse all expanded views and stagger vertical slots if multiple dock close together.
+            var usedSlots = new List<(bool IsLeft, int CenterY)>();
+            foreach (var window in _windows.Values)
+            {
+                if (window.IsCollapsed)
+                {
+                    continue;
+                }
+
+                int? preferredY = null;
+                if (NativeMethods.GetWindowRect(window.WindowHandle, out var rect))
+                {
+                    Win32WindowHelper.TryGetMonitorBounds(window.WindowHandle, out var mon, out _);
+                    double dpi = NativeMethods.GetDpiScaleForWindow(window.WindowHandle);
+                    int step = Math.Max(90, (int)Math.Round(104 * dpi));
+                    int cx = rect.Left + rect.Width / 2;
+                    bool isLeft = (cx - mon.Left) <= (mon.Right - cx);
+                    int cy = rect.Top + rect.Height / 2;
+
+                    while (usedSlots.Any(s => s.IsLeft == isLeft && Math.Abs(s.CenterY - cy) < step))
+                    {
+                        cy += step;
+                        if (cy > mon.Bottom - step)
+                        {
+                            cy = mon.Top + step;
+                            break;
+                        }
+                    }
+
+                    usedSlots.Add((isLeft, cy));
+                    preferredY = cy;
+                }
+
+                window.CollapseToNearestEdge(preferredY);
+            }
+        }
+        else
+        {
+            foreach (var window in _windows.Values)
+            {
+                window.ExpandFromCollapsed();
+            }
+        }
+
+        UpdateMenuState();
+    }
+
     private void UpdateMenuState()
     {
         var hotkeys = _sessionManager.Settings.Hotkeys;
+        string collapseHotkey = string.IsNullOrWhiteSpace(hotkeys.ToggleAllCollapse) ? "Ctrl+Shift+M" : hotkeys.ToggleAllCollapse;
 
         if (_newSelectionItem is not null)
         {
@@ -410,6 +488,15 @@ public sealed class TrayHost : IDisposable
             _toggleVisibilityItem.Text = _sessionManager.AllHidden
                 ? LocalizationService.Format("Tray.ShowAll", hotkeys.ToggleAllVisibility)
                 : LocalizationService.Format("Tray.HideAll", hotkeys.ToggleAllVisibility);
+        }
+
+        if (_toggleCollapseItem is not null)
+        {
+            _toggleCollapseItem.IsEnabled = _windows.Count > 0;
+            bool allCollapsed = _windows.Count > 0 && _windows.Values.All(w => w.IsCollapsed);
+            _toggleCollapseItem.Text = allCollapsed
+                ? LocalizationService.Format("Tray.ExpandAll", collapseHotkey)
+                : LocalizationService.Format("Tray.CollapseAll", collapseHotkey);
         }
 
         if (_activeViewsSubMenu is not null)

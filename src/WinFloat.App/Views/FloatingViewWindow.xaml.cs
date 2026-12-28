@@ -83,7 +83,7 @@ public sealed partial class FloatingViewWindow : Window
     private bool _isSuspendedByVisibility;
     private bool _isDisposed;
 
-    private bool IsCollapsed => _collapseMode != CollapseMode.Expanded;
+    public bool IsCollapsed => _collapseMode != CollapseMode.Expanded;
 
     public FloatingViewWindow(
         SelectionResult selection,
@@ -1161,7 +1161,7 @@ public sealed partial class FloatingViewWindow : Window
             $"{title}\n{LocalizationService.Get("Float.Tip.FloatingBall")}");
     }
 
-    private void CollapseToNearestEdge()
+    public void CollapseToNearestEdge(int? preferredCenterY = null)
     {
         if (IsCollapsed || _isDisposed)
         {
@@ -1178,7 +1178,7 @@ public sealed partial class FloatingViewWindow : Window
         Win32WindowHelper.TryGetMonitorBounds(_hwnd, out var monitorRect, out _);
 
         int centerX = currentRect.Left + currentRect.Width / 2;
-        int centerY = currentRect.Top + currentRect.Height / 2;
+        int centerY = preferredCenterY ?? (currentRect.Top + currentRect.Height / 2);
         CollapseMode targetMode = (centerX - monitorRect.Left) <= (monitorRect.Right - centerX)
             ? CollapseMode.EdgeLeft
             : CollapseMode.EdgeRight;
@@ -1186,6 +1186,8 @@ public sealed partial class FloatingViewWindow : Window
         _hoverShowTimer.Stop();
         _hoverHideTimer.Stop();
         SetToolbarVisible(false);
+        HoverToolbar.Visibility = Visibility.Collapsed;
+        InteractiveInputSink.Visibility = Visibility.Collapsed;
         SetOccludedFreezePromptVisible(false);
         StatusBadge.Visibility = Visibility.Collapsed;
         KeepAliveHintPill.Visibility = Visibility.Collapsed;
@@ -1208,7 +1210,7 @@ public sealed partial class FloatingViewWindow : Window
         }
     }
 
-    private void ExpandFromCollapsed()
+    public void ExpandFromCollapsed()
     {
         if (!IsCollapsed || _isDisposed)
         {
@@ -1219,6 +1221,8 @@ public sealed partial class FloatingViewWindow : Window
         CollapsedOverlay.Visibility = Visibility.Collapsed;
         EdgeStripVisual.Visibility = Visibility.Collapsed;
         FloatingBallVisual.Visibility = Visibility.Collapsed;
+        HoverToolbar.Visibility = Visibility.Visible;
+        InteractiveInputSink.Visibility = Visibility.Visible;
         VideoPanel.Visibility = Visibility.Visible;
 
         int w = Math.Max(160, _savedExpandedRect.Width);
@@ -1256,8 +1260,8 @@ public sealed partial class FloatingViewWindow : Window
 
         if (mode == CollapseMode.EdgeLeft || mode == CollapseMode.EdgeRight)
         {
-            int stripW = Math.Max(14, (int)Math.Round(16 * dpiScale));
-            int stripH = Math.Max(64, (int)Math.Round(84 * dpiScale));
+            int stripW = Math.Max(20, (int)Math.Round(22 * dpiScale));
+            int stripH = Math.Max(80, (int)Math.Round(96 * dpiScale));
             int edgeMargin = Math.Max(8, (int)Math.Round(12 * dpiScale));
 
             int x = mode == CollapseMode.EdgeLeft ? monitorRect.Left : monitorRect.Right - stripW;
@@ -1269,8 +1273,9 @@ public sealed partial class FloatingViewWindow : Window
                 ? HorizontalAlignment.Left
                 : HorizontalAlignment.Right;
             EdgeStripVisual.CornerRadius = mode == CollapseMode.EdgeLeft
-                ? new CornerRadius(0, 5, 5, 0)
-                : new CornerRadius(5, 0, 0, 5);
+                ? new CornerRadius(0, 7, 7, 0)
+                : new CornerRadius(7, 0, 0, 7);
+            EdgeStripChevron.Glyph = mode == CollapseMode.EdgeLeft ? "\uE76C" : "\uE76B";
             EdgeStripVisual.Visibility = Visibility.Visible;
             FloatingBallVisual.Visibility = Visibility.Collapsed;
 
@@ -1282,10 +1287,29 @@ public sealed partial class FloatingViewWindow : Window
                 stripW,
                 stripH,
                 NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+
+            // Guard against OS/WinUI minimum-width clamping: keep the docked edge flush with the monitor border.
+            if (NativeMethods.GetWindowRect(_hwnd, out var actualRect))
+            {
+                if (mode == CollapseMode.EdgeRight && actualRect.Right != monitorRect.Right)
+                {
+                    int fixedX = monitorRect.Right - actualRect.Width;
+                    NativeMethods.SetWindowPos(
+                        _hwnd,
+                        0,
+                        fixedX,
+                        actualRect.Top,
+                        0,
+                        0,
+                        NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+                }
+
+                AppLog.Info($"Collapsed mode={mode}, req=({x},{y},{stripW}x{stripH}), actual=({actualRect.Left},{actualRect.Top},{actualRect.Width}x{actualRect.Height})");
+            }
         }
         else if (mode == CollapseMode.FloatingBall)
         {
-            int ballSize = Math.Max(40, (int)Math.Round(44 * dpiScale));
+            int ballSize = Math.Max(48, (int)Math.Round(52 * dpiScale));
             var virtualRect = Win32WindowHelper.GetVirtualScreenBounds();
 
             int x = Math.Clamp(anchorX - ballSize / 2, virtualRect.Left, Math.Max(virtualRect.Left, virtualRect.Right - ballSize));
@@ -1302,6 +1326,11 @@ public sealed partial class FloatingViewWindow : Window
                 ballSize,
                 ballSize,
                 NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+
+            if (NativeMethods.GetWindowRect(_hwnd, out var actualRect))
+            {
+                AppLog.Info($"Collapsed mode={mode}, req=({x},{y},{ballSize}x{ballSize}), actual=({actualRect.Left},{actualRect.Top},{actualRect.Width}x{actualRect.Height})");
+            }
         }
     }
 
@@ -1320,8 +1349,8 @@ public sealed partial class FloatingViewWindow : Window
         double dpiScale = NativeMethods.GetDpiScaleForPoint(currentPt);
         Win32WindowHelper.TryGetMonitorBoundsForPoint(currentPt, out var monitorRect, out _);
 
-        int detachThreshold = Math.Max(28, (int)Math.Round(36 * dpiScale));
-        int snapThreshold = Math.Max(14, (int)Math.Round(18 * dpiScale));
+        int detachThreshold = Math.Max(32, (int)Math.Round(40 * dpiScale));
+        int snapThreshold = Math.Max(16, (int)Math.Round(20 * dpiScale));
 
         if (_collapseMode == CollapseMode.EdgeLeft || _collapseMode == CollapseMode.EdgeRight)
         {
@@ -1338,14 +1367,15 @@ public sealed partial class FloatingViewWindow : Window
                 return;
             }
 
-            // Slide smoothly along the docked edge.
-            int stripH = Math.Max(64, (int)Math.Round(84 * dpiScale));
-            int stripW = Math.Max(14, (int)Math.Round(16 * dpiScale));
+            // Slide smoothly along the docked edge using actual window dimensions.
+            NativeMethods.GetWindowRect(_hwnd, out var curRect);
+            int curW = Math.Max(20, curRect.Width);
+            int curH = Math.Max(80, curRect.Height);
             int edgeMargin = Math.Max(8, (int)Math.Round(12 * dpiScale));
-            int x = _collapseMode == CollapseMode.EdgeLeft ? monitorRect.Left : monitorRect.Right - stripW;
+            int x = _collapseMode == CollapseMode.EdgeLeft ? monitorRect.Left : monitorRect.Right - curW;
             int minY = monitorRect.Top + edgeMargin;
-            int maxY = Math.Max(minY, monitorRect.Bottom - stripH - edgeMargin);
-            int targetY = _morphedDuringDrag ? currentPt.Y - stripH / 2 : _dragStartRect.Top + dy;
+            int maxY = Math.Max(minY, monitorRect.Bottom - curH - edgeMargin);
+            int targetY = _morphedDuringDrag ? currentPt.Y - curH / 2 : _dragStartRect.Top + dy;
             int clampedY = Math.Clamp(targetY, minY, maxY);
 
             NativeMethods.SetWindowPos(
@@ -1376,12 +1406,14 @@ public sealed partial class FloatingViewWindow : Window
             return;
         }
 
-        int ballSize = Math.Max(40, (int)Math.Round(44 * dpiScale));
+        NativeMethods.GetWindowRect(_hwnd, out var ballRect);
+        int ballW = Math.Max(48, ballRect.Width);
+        int ballH = Math.Max(48, ballRect.Height);
         var virtualRect = Win32WindowHelper.GetVirtualScreenBounds();
-        int rawX = _morphedDuringDrag ? currentPt.X - ballSize / 2 : _dragStartRect.Left + dx;
-        int rawY = _morphedDuringDrag ? currentPt.Y - ballSize / 2 : _dragStartRect.Top + dy;
-        int clampedBallX = Math.Clamp(rawX, virtualRect.Left, Math.Max(virtualRect.Left, virtualRect.Right - ballSize));
-        int clampedBallY = Math.Clamp(rawY, monitorRect.Top, Math.Max(monitorRect.Top, monitorRect.Bottom - ballSize));
+        int rawX = _morphedDuringDrag ? currentPt.X - ballW / 2 : _dragStartRect.Left + dx;
+        int rawY = _morphedDuringDrag ? currentPt.Y - ballH / 2 : _dragStartRect.Top + dy;
+        int clampedBallX = Math.Clamp(rawX, virtualRect.Left, Math.Max(virtualRect.Left, virtualRect.Right - ballW));
+        int clampedBallY = Math.Clamp(rawY, monitorRect.Top, Math.Max(monitorRect.Top, monitorRect.Bottom - ballH));
 
         NativeMethods.SetWindowPos(
             _hwnd,
@@ -1397,12 +1429,12 @@ public sealed partial class FloatingViewWindow : Window
     {
         if (_collapseMode == CollapseMode.EdgeLeft || _collapseMode == CollapseMode.EdgeRight)
         {
-            EdgeStripVisual.Opacity = isHovered ? 1.0 : 0.72;
-            EdgeStripVisual.Width = isHovered ? 12 : 8;
+            EdgeStripVisual.Opacity = isHovered ? 1.0 : 0.90;
+            EdgeStripVisual.Width = isHovered ? 18 : 14;
         }
         else if (_collapseMode == CollapseMode.FloatingBall)
         {
-            FloatingBallVisual.Opacity = isHovered ? 1.0 : 0.84;
+            FloatingBallVisual.Opacity = isHovered ? 1.0 : 0.94;
         }
     }
 

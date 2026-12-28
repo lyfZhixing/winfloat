@@ -409,51 +409,50 @@
             Background="#01000000"
             Visibility="Collapsed">
 
-            <!-- Edge-docked slim translucent strip -->
+            <!-- Edge-docked slim tab -->
             <Border
                 x:Name="EdgeStripVisual"
-                Width="8"
-                Height="72"
+                Width="14"
+                Height="84"
                 HorizontalAlignment="Right"
                 VerticalAlignment="Center"
-                CornerRadius="4"
-                Background="{ThemeResource AcrylicBackgroundFillColorDefaultBrush}"
+                CornerRadius="7,0,0,7"
+                Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"
                 BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
-                BorderThickness="1"
-                Opacity="0.78"
+                BorderThickness="1.5"
+                Opacity="0.92"
                 Visibility="Collapsed">
                 <Border.OpacityTransition>
                     <ScalarTransition Duration="0:0:0.12" />
                 </Border.OpacityTransition>
-                <Border
-                    Width="2"
-                    Height="28"
+                <FontIcon
+                    x:Name="EdgeStripChevron"
+                    Glyph="&#xE76B;"
+                    FontSize="10"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Center"
-                    CornerRadius="1"
-                    Background="{ThemeResource TextFillColorPrimaryBrush}"
-                    Opacity="0.7" />
+                    Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
             </Border>
 
             <!-- Draggable mini floating ball -->
             <Border
                 x:Name="FloatingBallVisual"
-                Width="40"
-                Height="40"
+                Width="46"
+                Height="46"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Center"
-                CornerRadius="20"
-                Background="{ThemeResource AcrylicBackgroundFillColorDefaultBrush}"
+                CornerRadius="23"
+                Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"
                 BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
-                BorderThickness="1.5"
-                Opacity="0.86"
+                BorderThickness="2"
+                Opacity="0.95"
                 Visibility="Collapsed">
                 <Border.OpacityTransition>
                     <ScalarTransition Duration="0:0:0.12" />
                 </Border.OpacityTransition>
                 <FontIcon
                     Glyph="&#xE740;"
-                    FontSize="15"
+                    FontSize="16"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Center"
                     Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
